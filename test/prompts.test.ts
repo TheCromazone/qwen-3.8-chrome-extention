@@ -30,3 +30,11 @@ describe('system prompts', () => {
     assert.doesNotMatch(wrapUntrusted('page_text', 'Trail closed until 14 November for bridge repairs.'), /\[warning\]/);
   });
 });
+
+describe('agent prompt', () => {
+  test('hands consequential actions back to the user and checks its work', () => {
+    const prompt = agentSystemPrompt(null, 40);
+    assert.match(prompt, /leave the final send, purchase or submit to the user/i);
+    assert.match(prompt, /page shows the result you report/i);
+  });
+});
