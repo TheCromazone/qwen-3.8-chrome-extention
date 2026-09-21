@@ -20,15 +20,35 @@
 
     <main id="transcript" class="transcript" aria-live="polite" data-testid="qwen-messages"></main>
 
-    <div id="confirm" class="confirm" hidden>
+    <div id="confirm" class="card confirm" hidden>
+      <div class="card-head"><span id="confirm-icon" class="card-icon">!</span><span id="confirm-title">Allow this?</span></div>
       <p id="confirm-text"></p>
-      <div class="confirm-actions">
-        <button id="confirm-allow" class="primary">Allow</button>
+      <div class="card-actions">
         <button id="confirm-deny">Skip</button>
+        <button id="confirm-allow" class="primary">Allow</button>
+      </div>
+    </div>
+
+    <div id="plan" class="card plan" hidden>
+      <div class="card-head"><span class="card-icon">✦</span><span>Review the plan</span></div>
+      <p class="card-note">The agent picks the sites it needs. You can take over at any time.</p>
+      <p id="plan-text"></p>
+      <div class="card-actions">
+        <button id="plan-cancel">Cancel</button>
+        <button id="plan-start" class="primary">Start task</button>
+      </div>
+    </div>
+
+    <div id="paused" class="card paused" hidden>
+      <div class="card-head"><span class="card-icon">⏸</span><span>Paused — you are in control</span></div>
+      <div class="card-actions">
+        <button id="paused-stop">Stop</button>
+        <button id="paused-resume" class="primary">Resume</button>
       </div>
     </div>
 
     <form id="composer" class="composer">
+      <div id="sharing" class="sharing" hidden><span class="sharing-dot"></span><span id="sharing-text"></span></div>
       <textarea
         id="input"
         rows="2"
