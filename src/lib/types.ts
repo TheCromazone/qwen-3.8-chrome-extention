@@ -172,6 +172,8 @@ export interface AgentStep {
   text: string;
   toolName?: string;
   toolArgs?: Record<string, unknown>;
+  /** Accessible name of the element a tool_call acts on, for the step title. */
+  target?: string;
   blockedReason?: BlockedReason;
   at: number;
 }

@@ -205,7 +205,8 @@ export async function runAgent(options: AgentRunOptions, callbacks: AgentCallbac
 
     const name = toolCall.function.name;
     const args = coerceArgs(toolCall.function.arguments);
-    emit({ kind: 'tool_call', text: describeCall(name, args), toolName: name, toolArgs: args });
+    const targetName = lastElements.find((el) => el.ref === argInt(args, 'ref'))?.name;
+    emit({ kind: 'tool_call', text: describeCall(name, args), toolName: name, toolArgs: args, target: targetName || undefined });
 
     messages.push({ role: 'assistant', content, tool_calls: [{ function: { name, arguments: args } }] });
 
