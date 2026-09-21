@@ -24,8 +24,10 @@ export function findMainContent(doc: Document): HTMLElement {
   const explicit = doc.querySelector<HTMLElement>('main, [role="main"], article');
   if (explicit && textLength(explicit) > 200) return explicit;
 
+  const body = doc.body ?? doc.documentElement;
   let best: HTMLElement | null = null;
   let bestScore = 0;
+  let bestLength = 0;
 
   for (const el of doc.querySelectorAll<HTMLElement>('div, section, article, main')) {
     const length = textLength(el);
@@ -35,11 +37,20 @@ export function findMainContent(doc: Document): HTMLElement {
     const score = length * (1 - Math.min(0.9, linkChars / Math.max(length, 1)));
     if (score > bestScore) {
       bestScore = score;
+      bestLength = length;
       best = el;
     }
   }
 
-  return best ?? doc.body ?? doc.documentElement;
+  // The density race only earns its keep on a long page, where chrome would eat
+  // the budget. On a short page it is pure downside: one dense <div> (a notice,
+  // a callout, an injected block) wins and everything around it silently
+  // vanishes from the prompt. Likewise a winner holding under half the page's
+  // text is one box among siblings, not "the article".
+  // ponytail: short-page floor + half-of-body share guard; Readability-style sibling merging if a real site still loses its article.
+  const bodyLength = textLength(body);
+  if (!best || bodyLength < 2000 || bestLength < bodyLength / 2) return body;
+  return best;
 }
 
 function textLength(el: Element): number {

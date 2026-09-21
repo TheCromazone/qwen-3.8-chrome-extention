@@ -151,8 +151,8 @@ describe('coerceSettings', () => {
   });
 
   test('accepts keep-alive as a number, the way the gauntlet writes it', () => {
-    assert.equal(coerceSettings({ keepAlive: -1 }).keepAlive, '-1');
-    assert.equal(coerceSettings({ keepAlive: 300 }).keepAlive, '300');
+    assert.equal(coerceSettings({ keepAlive: -1 }).keepAlive, -1);
+    assert.equal(coerceSettings({ keepAlive: 300 }).keepAlive, 300);
   });
 
   test('rejects a nonsense reasoning effort and keep-alive', () => {
@@ -163,7 +163,7 @@ describe('coerceSettings', () => {
 
   test('accepts valid keep-alive durations', () => {
     assert.equal(coerceSettings({ keepAlive: '1h' }).keepAlive, '1h');
-    assert.equal(coerceSettings({ keepAlive: '-1' }).keepAlive, '-1', 'Ollama reads -1 as "never unload"');
+    assert.equal(coerceSettings({ keepAlive: '-1' }).keepAlive, -1, 'Ollama reads the number -1 as "never unload"; the string "-1" is a 400');
   });
 
   test('trims trailing slashes off the server URL', () => {

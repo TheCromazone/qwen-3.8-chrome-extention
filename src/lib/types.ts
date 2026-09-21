@@ -56,7 +56,7 @@ export interface ChatRequest {
    */
   think?: boolean | ReasoningEffort;
   /** How long Ollama keeps the model resident. It unloads after 5m by default. */
-  keep_alive?: string;
+  keep_alive?: string | number;
   /**
    * A JSON schema Ollama constrains the reply to. Used for models without
    * native tool calling: a grammar that cannot express an invalid action keeps
@@ -187,7 +187,7 @@ export interface Settings {
   /** Reasoning effort. Only sent to models that report the thinking capability. */
   reasoningEffort: ReasoningEffort;
   /** Ollama's keep_alive, so the model is not unloaded between questions. */
-  keepAlive: string;
+  keepAlive: string | number;
   /** Hard ceiling on agent loop iterations, so a runaway task still terminates. */
   maxSteps: number;
   /**

@@ -34,7 +34,7 @@ function render(settings: Settings): void {
   fields.numCtx.value = String(settings.numCtx);
   fields.reasoningEffort.value = settings.reasoningEffort;
   fields.temperature.value = String(settings.temperature);
-  fields.keepAlive.value = settings.keepAlive;
+  fields.keepAlive.value = String(settings.keepAlive);
   fields.pageCharBudget.value = String(settings.pageCharBudget);
   fields.maxSteps.value = String(settings.maxSteps);
   fields.useScreenshots.checked = settings.useScreenshots;

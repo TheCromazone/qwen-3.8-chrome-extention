@@ -58,10 +58,15 @@ function coercePageBudget(value: unknown): number {
   return Math.round(Math.min(400000, Math.max(1000, n)));
 }
 
-/** Ollama accepts durations ("30m") or seconds as a number; -1 means never unload. */
-function coerceKeepAlive(value: unknown): string {
+/**
+ * Ollama accepts a duration string ("30m") or a bare number of seconds, where a
+ * negative number means never unload. A unit-less *string* ("-1") is rejected by
+ * its duration parser with a 400, so bare numbers are always sent as numbers.
+ */
+function coerceKeepAlive(value: unknown): string | number {
   const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
-  return /^-?\d+(\.\d+)?(ms|s|m|h)?$/.test(text) ? text : DEFAULT_SETTINGS.keepAlive;
+  if (/^-?\d+(\.\d+)?$/.test(text)) return Number(text);
+  return /^-?\d+(\.\d+)?(ms|s|m|h)$/.test(text) ? text : DEFAULT_SETTINGS.keepAlive;
 }
 
 /**
