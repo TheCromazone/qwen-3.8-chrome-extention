@@ -118,6 +118,14 @@ export async function runGauntlet({
       onResult(r);
     } finally {
       await browser?.close().catch(() => {});
+      // GAUNTLET_DUMP=1 writes every request the model saw and every reply it
+      // gave, per task, so a real-mode failure can be read rather than guessed.
+      if (process.env.GAUNTLET_DUMP) {
+        const fs = await import('node:fs');
+        const dir = new URL('../../results/traffic/', import.meta.url);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(new URL(`${mode}.${task.id}.json`, dir), JSON.stringify(ollama.requests, null, 2));
+      }
     }
   }
 

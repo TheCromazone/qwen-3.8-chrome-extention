@@ -99,7 +99,16 @@ export default [
       });
 
       check(/\$38|\$145/.test(result.answer), 'the answer did not name the cheapest and dearest items', result.answer);
-      check(wall > 60000, `the run took only ${Math.round(wall / 1000)}s, which is too short to have tested survival`, wall);
+      // Survival means no step paid a cold load. With the model resident, the
+      // first byte of every request after the first comes back in seconds; an
+      // evicted 18GB model needs the better part of a minute. Wall time is not
+      // the measure — a fast GPU finishes the whole task in under 30s.
+      const cold = ollama.requests.slice(1).filter((r) => r.firstByteAt && r.firstByteAt - r.at > 15000);
+      check(
+        cold.length === 0,
+        `${cold.length} of ${ollama.requests.length} requests waited over 15s for a first byte mid-task (${Math.round(wall / 1000)}s total), which is a cold reload`,
+        cold.map((r) => r.firstByteAt - r.at)
+      );
     }
   }
 ];

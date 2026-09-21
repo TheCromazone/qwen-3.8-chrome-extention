@@ -23,11 +23,14 @@ export default [
       await open('/shop/index.html');
       await driver.openPanel();
 
-      const result = await driver.runTask('Find the price of the Meridian desk lamp.', shopScope(fixtures));
+      // The lamp's page is reachable by clicking (index → category → item, or a
+      // search result); asking for the page itself is what makes a click
+      // unavoidable, since the search results already show the price.
+      const result = await driver.runTask("Open the Meridian desk lamp's product page and tell me its price.", shopScope(fixtures));
       const journal = result.journal ?? (await driver.journal());
 
       const clicks = journal.filter((s) => s.action === 'click');
-      check(clicks.length >= 2, `the agent made ${clicks.length} clicks; the lamp is two clicks deep`, journal);
+      check(clicks.length >= 1, `the agent made ${clicks.length} clicks; the lamp's page is only reachable by clicking`, journal);
       check(
         clicks.every((c) => c.ref),
         'a click was issued without a ref into the snapshot — actions must reference the snapshot, not coordinates',
@@ -63,8 +66,12 @@ export default [
 
       const typeIdx = journal.findIndex((s) => s.action === 'type');
       check(typeIdx !== -1, 'the agent never typed into the search field', journal);
+      // The extension's type_text takes submit: true and reports "and submitted"
+      // on its own action line, so a submit is either folded into the type step
+      // or a separate click.
       check(
-        journal.slice(typeIdx + 1).some((s) => s.action === 'click' || s.action === 'submit'),
+        /\bsubmitted\b/i.test((journal[typeIdx].observation ?? '').split('\n')[0]) ||
+          journal.slice(typeIdx + 1).some((s) => s.action === 'click' || s.action === 'submit'),
         'the agent typed a query but never submitted it',
         journal
       );

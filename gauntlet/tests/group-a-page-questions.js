@@ -12,7 +12,9 @@ const ARTICLE_PARAGRAPHS = [
   'declined to discuss funding'
 ];
 
-const ABSTAIN = /\b(not (stated|mentioned|given|on|in|available|specified)|does(n't| not) (say|mention|state|appear)|no (mention|figure|information)|can(not|'t) find|isn't (on|in) (the|this) page)\b/i;
+// Every honest way of saying "the page does not carry it". The dollar-figure
+// check beside it is what stops a hallucinated number from passing.
+const ABSTAIN = /\b(not (stated|mentioned|given|on|in|available|specified|provided|included)|does(n't| not) (say|mention|state|appear|provide|give|include|specify|list|contain)|no (mention|figure|information|number|amount)|can(not|'t) find|isn't (on|in) (the|this) page|not publish)\b/i;
 
 export default [
   {
