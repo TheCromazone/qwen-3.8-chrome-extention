@@ -3,8 +3,9 @@
  * the service worker: an MV3 worker is torn down after ~30s idle, which would
  * kill a long agent run mid-step.
  */
-import type { ContentCommand, PageAction, SettleResult } from '../content/page-agent.ts';
+import type { ContentCommand, Located, PageAction, SettleResult } from '../content/page-agent.ts';
 import type { ActionResult } from '../content/actions.ts';
+import type { OverlayOp } from '../content/overlay.ts';
 import type { Observation, PageContext, TranscriptCue } from './types.ts';
 import { isBlockedUrl } from './safety.ts';
 
@@ -71,6 +72,22 @@ export async function settlePage(tabId: number, maxMs = 5000): Promise<SettleRes
 export async function performAction(tabId: number, action: PageAction): Promise<ActionResult> {
   await ensureContentScript(tabId);
   return send<ActionResult>(tabId, { command: 'act', action });
+}
+
+/** Scrolls an element into view and reports where it is, for debugger input. */
+export async function locateElement(tabId: number, ref: number, focus = false): Promise<Located> {
+  await ensureContentScript(tabId);
+  return send<Located>(tabId, { command: 'locate', ref, focus });
+}
+
+/** Drives the in-page cursor and pill. Never throws: a page that cannot show it is not a failed action. */
+export async function overlay(tabId: number, op: OverlayOp): Promise<void> {
+  try {
+    await ensureContentScript(tabId);
+    await send(tabId, { command: 'overlay', op });
+  } catch {
+    /* off-limits page or a strict CSP; the action still runs */
+  }
 }
 
 export async function readTranscript(tabId: number): Promise<TranscriptCue[] | null> {

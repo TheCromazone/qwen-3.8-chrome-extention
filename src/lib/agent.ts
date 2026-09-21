@@ -30,6 +30,7 @@ import {
 import { formatElements } from '../content/elements.ts';
 import { formatTranscript } from '../content/youtube.ts';
 import * as tabs from './tab-driver.ts';
+import { DOM_INPUT, attachInputDriver, type InputDriver } from './input-driver.ts';
 import type {
   AgentStep,
   BlockedReason,
@@ -47,6 +48,8 @@ export interface AgentCallbacks {
   onToken?: (token: string, kind: 'content' | 'thinking') => void;
   /** Resolves true when the user approves a gated action or a new site. Unanswered for long enough counts as no. */
   requestConfirmation: (reason: string, kind?: ConfirmationKind) => Promise<boolean>;
+  /** Asked before every step. 'stop' ends the run as stopped by the user; used for pause and take-over. */
+  checkpoint?: () => Promise<'continue' | 'stop'>;
 }
 
 export interface AgentRunOptions {
@@ -59,6 +62,8 @@ export interface AgentRunOptions {
   allowOrigins?: string[];
   /** How long a confirmation may wait for the user before it counts as declined. */
   confirmTimeoutMs?: number;
+  /** 'debugger' sends trusted input through chrome.debugger with a visible cursor; 'dom' (default) uses page-script events. */
+  inputMode?: 'debugger' | 'dom';
 }
 
 export interface AgentResult {
@@ -76,7 +81,32 @@ const STUCK_THRESHOLD = 3;
 /** How long a confirmation may sit unanswered before it is treated as declined. */
 export const CONFIRM_TIMEOUT_MS = 60_000;
 
+/** What the loop shares with the wrapper that cleans up after it. */
+interface RunState {
+  /** The tab the agent is on right now; it changes with open_tab and switch_tab. */
+  tabId: number;
+  /** Set when the user dismissed Chrome's debugging bar: they have taken over. */
+  takenOver: boolean;
+}
+
 export async function runAgent(options: AgentRunOptions, callbacks: AgentCallbacks): Promise<AgentResult> {
+  const input = options.inputMode === 'debugger' ? await attachInputDriver(options.tabId) : DOM_INPUT;
+  const state: RunState = { tabId: options.tabId, takenOver: false };
+  try {
+    return await runLoop(options, callbacks, input, state);
+  } finally {
+    // ponytail: hides the overlay on the current tab only; earlier tabs of a multi-tab task keep theirs until they reload.
+    await tabs.overlay(state.tabId, { kind: 'hide' });
+    await input.detach();
+  }
+}
+
+async function runLoop(
+  options: AgentRunOptions,
+  callbacks: AgentCallbacks,
+  input: InputDriver,
+  state: RunState,
+): Promise<AgentResult> {
   const { task, settings, capabilities, signal } = options;
   const client = new OllamaClient(settings.ollamaUrl);
 
@@ -133,11 +163,20 @@ export async function runAgent(options: AgentRunOptions, callbacks: AgentCallbac
     scope,
     trustFirstSite,
     page: { hosts: new Set() },
+    input,
     flags,
     emit,
     requestConfirmation: callbacks.requestConfirmation,
     confirmTimeoutMs: options.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS,
   };
+
+  if (options.inputMode === 'debugger' && input.mode === 'dom') {
+    emit({ kind: 'message', text: 'Using page-script input on this tab: Chrome would not let the agent attach.' });
+  }
+  if (input.mode === 'debugger') await tabs.overlay(tabId, { kind: 'show' });
+  input.onDetached(() => {
+    state.takenOver = true;
+  });
 
   // Seed the loop with what is already on screen, so the first decision is informed.
   try {
@@ -155,6 +194,10 @@ export async function runAgent(options: AgentRunOptions, callbacks: AgentCallbac
 
   while (iteration < settings.maxSteps) {
     if (signal.aborted) return finish('Stopped by the user.', false, true);
+    if (state.takenOver) return finish('You took over. Stopped after the current step.', false, true);
+    if (callbacks.checkpoint && (await callbacks.checkpoint()) === 'stop') {
+      return finish('Stopped by the user.', false, true);
+    }
     iteration += 1;
 
     const stream = client.chat(
@@ -226,6 +269,7 @@ export async function runAgent(options: AgentRunOptions, callbacks: AgentCallbac
       result = outcome.text;
       halt = outcome.halt;
       if (outcome.tabId) tabId = outcome.tabId;
+      state.tabId = tabId;
       if (outcome.elements) lastElements = outcome.elements;
       if (outcome.images?.length) {
         messages.push({ role: 'tool', tool_name: name, content: result, images: outcome.images });
@@ -276,6 +320,8 @@ interface ExecuteContext {
   trustFirstSite: boolean;
   /** Hosts the current page mentions or links to. Shared by reference so tab-switch copies of the context see updates. */
   page: { hosts: Set<string> };
+  /** Trusted input through the debugger, or the no-op DOM driver. */
+  input: InputDriver;
   flags: Set<string>;
   emit: (step: Omit<AgentStep, 'at' | 'iteration'>) => void;
   requestConfirmation: (reason: string, kind?: ConfirmationKind) => Promise<boolean>;
@@ -366,8 +412,19 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
       }
       const blocked = await gate(assessClick(target));
       if (blocked) return blocked;
-      const result = await tabs.performAction(tabId, { kind: 'click', ref });
-      return withObservation(ctx, result.detail, { settle: true });
+      let detail: string;
+      if (ctx.input.mode === 'debugger') {
+        const where = await tabs.locateElement(tabId, ref);
+        if (!where.ok) return { text: where.detail };
+        await tabs.overlay(tabId, { kind: 'move', x: where.center.x, y: where.center.y, width: where.rect.width, height: where.rect.height });
+        await pause(380);
+        await ctx.input.click(where.center.x, where.center.y);
+        await tabs.overlay(tabId, { kind: 'pulse' });
+        detail = `Clicked [${ref}].`;
+      } else {
+        detail = (await tabs.performAction(tabId, { kind: 'click', ref })).detail;
+      }
+      return withObservation(ctx, detail, { settle: true });
     }
 
     case 'type_text': {
@@ -381,11 +438,29 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
       const blocked = await gate(assessTyping(target, submit));
       if (blocked) return blocked;
 
-      const result = await tabs.performAction(tabId, { kind: 'type', ref, text, submit });
-      // The content script checks the live node too; if it refused, the index
-      // was stale and the same rule applies.
-      if (!result.ok && result.detail.startsWith('Refused:')) return credentialRefusal(ctx, ref, name, args);
-      return withObservation(ctx, result.detail, { settle: submit });
+      let detail: string;
+      if (ctx.input.mode === 'debugger') {
+        const where = await tabs.locateElement(tabId, ref, true);
+        if (!where.ok) return { text: where.detail };
+        // The live node is checked too; a stale index cannot route text into a password field.
+        if (where.sensitive) return credentialRefusal(ctx, ref, name, args);
+        await tabs.overlay(tabId, { kind: 'move', x: where.center.x, y: where.center.y, width: where.rect.width, height: where.rect.height });
+        await pause(380);
+        await ctx.input.click(where.center.x, where.center.y);
+        // locate() focused the field and selected its text, so the insert replaces it.
+        await tabs.overlay(tabId, { kind: 'typing', on: true });
+        await ctx.input.insertText(text);
+        await tabs.overlay(tabId, { kind: 'typing', on: false });
+        if (submit) await ctx.input.pressKey('Enter');
+        detail = `Typed "${text}" into [${ref}]${submit ? ' and submitted' : ''}.`;
+      } else {
+        const result = await tabs.performAction(tabId, { kind: 'type', ref, text, submit });
+        // The content script checks the live node too; if it refused, the index
+        // was stale and the same rule applies.
+        if (!result.ok && result.detail.startsWith('Refused:')) return credentialRefusal(ctx, ref, name, args);
+        detail = result.detail;
+      }
+      return withObservation(ctx, detail, { settle: submit });
     }
 
     case 'select_option': {
@@ -596,6 +671,11 @@ function describeCall(name: string, args: Record<string, unknown>): string {
     .map(([key, value]) => `${key}=${typeof value === 'string' ? JSON.stringify(value.slice(0, 60)) : String(value)}`)
     .join(', ');
   return rendered ? `${name}(${rendered})` : `${name}()`;
+}
+
+/** Lets the cursor's transition play before the click lands on its target. */
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function errorText(error: unknown): string {

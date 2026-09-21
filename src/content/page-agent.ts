@@ -3,18 +3,20 @@
  * extraction, observation and action commands over chrome.runtime messaging.
  */
 import { extractReadableText, getSelectionText, trimToBudget } from './extract.ts';
-import { formatElements, indexInteractiveElements } from './elements.ts';
+import { formatElements, indexInteractiveElements, isSensitiveField, resolveRef } from './elements.ts';
 import { fetchTranscript, isYouTubeWatchPage } from './youtube.ts';
 import {
   clickRef,
   findText,
   pressKey,
+  scrollIntoView,
   scrollPage,
   scrollProgress,
   selectOption,
   typeIntoRef,
   type ActionResult,
 } from './actions.ts';
+import { applyOverlay, type OverlayOp } from './overlay.ts';
 import type { Observation, PageContext } from '../lib/types.ts';
 
 export type ContentCommand =
@@ -22,13 +24,25 @@ export type ContentCommand =
   | { command: 'extract'; charBudget: number; includeTranscript: boolean }
   | { command: 'observe'; textBudget?: number }
   | { command: 'settle'; maxMs?: number; quietMs?: number }
-  | { command: 'act'; action: PageAction };
+  | { command: 'act'; action: PageAction }
+  | { command: 'locate'; ref: number; focus?: boolean }
+  | { command: 'overlay'; op: OverlayOp };
 
 export interface SettleResult {
   /** False when the page was still changing when the cap was hit. */
   settled: boolean;
   waitedMs: number;
 }
+
+/** Where an element is right now, for debugger input. */
+export type Located =
+  | {
+      ok: true;
+      center: { x: number; y: number };
+      rect: { x: number; y: number; width: number; height: number };
+      sensitive: boolean;
+    }
+  | { ok: false; detail: string };
 
 export type PageAction =
   | { kind: 'click'; ref: number }
@@ -72,9 +86,37 @@ export async function handleCommand(message: ContentCommand): Promise<unknown> {
       return settle(message.maxMs ?? 5000, message.quietMs ?? 300);
     case 'act':
       return act(message.action);
+    case 'locate':
+      return locate(message.ref, message.focus ?? false);
+    case 'overlay':
+      applyOverlay(message.op);
+      return { ok: true };
     default:
       return { error: `Unknown command: ${(message as { command: string }).command}` };
   }
+}
+
+/**
+ * Where an element is right now, for debugger input: scrolled into view,
+ * measured, and (for typing) focused with its text selected so inserted text
+ * replaces it. The sensitivity check runs on the live node, so a stale index
+ * cannot route text into a password field.
+ */
+function locate(ref: number, focus: boolean): Located {
+  const el = resolveRef(ref);
+  if (!el) return { ok: false, detail: `No element with ref ${ref} on the current page. Observe it again before acting.` };
+  scrollIntoView(el);
+  const rect = el.getBoundingClientRect();
+  if (focus) {
+    (el as HTMLElement).focus?.({ preventScroll: true });
+    if ('select' in el && typeof (el as HTMLInputElement).select === 'function') (el as HTMLInputElement).select();
+  }
+  return {
+    ok: true,
+    center: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+    rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+    sensitive: isSensitiveField(el),
+  };
 }
 
 async function extract(charBudget: number, includeTranscript: boolean): Promise<PageContext> {
