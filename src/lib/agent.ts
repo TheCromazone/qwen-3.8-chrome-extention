@@ -50,6 +50,8 @@ export interface AgentCallbacks {
   requestConfirmation: (reason: string, kind?: ConfirmationKind) => Promise<boolean>;
   /** Asked before every step. 'stop' ends the run as stopped by the user; used for pause and take-over. */
   checkpoint?: () => Promise<'continue' | 'stop'>;
+  /** Shown the plan; resolves true to start the task, false to cancel it. */
+  confirmPlan?: (plan: string) => Promise<boolean>;
 }
 
 export interface AgentRunOptions {
@@ -64,6 +66,8 @@ export interface AgentRunOptions {
   confirmTimeoutMs?: number;
   /** 'debugger' sends trusted input through chrome.debugger with a visible cursor; 'dom' (default) uses page-script events. */
   inputMode?: 'debugger' | 'dom';
+  /** Ask the model for a two-sentence plan first and show it before acting. */
+  plan?: boolean;
 }
 
 export interface AgentResult {
@@ -190,6 +194,32 @@ async function runLoop(
       role: 'user',
       content: `Could not read the starting page: ${errorText(error)}. Use navigate to go somewhere you can work.`,
     });
+  }
+
+  if (options.plan) {
+    const where = startTab?.title || (startTab?.url && !isBlankStart(startTab.url) ? startTab.url : 'a site of your choice');
+    const planStream = client.chat(
+      {
+        model: settings.model,
+        messages: [...messages, { role: 'user', content: `In two sentences, say how you will do this task on ${where}. Do not act yet.` }],
+        ...(canThink ? { think: false } : {}),
+        keep_alive: settings.keepAlive,
+        options: { temperature: settings.temperature, num_ctx: settings.numCtx, num_predict: 160 },
+      },
+      signal,
+    );
+    let plan: string;
+    try {
+      plan = splitInlineThinking((await collectStream(planStream)).content).content.trim() || 'Could not make a plan.';
+    } catch (error) {
+      if (signal.aborted) return finish('Stopped by the user.', false, true);
+      plan = `Could not make a plan: ${errorText(error)}`;
+    }
+    emit({ kind: 'plan', text: plan });
+    if (callbacks.confirmPlan && !(await callbacks.confirmPlan(plan))) {
+      return finish('Cancelled before starting.', false, true);
+    }
+    messages.push({ role: 'assistant', content: plan });
   }
 
   while (iteration < settings.maxSteps) {

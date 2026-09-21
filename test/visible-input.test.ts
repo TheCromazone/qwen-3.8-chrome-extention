@@ -126,3 +126,41 @@ describe('visible input through the debugger', () => {
     assert.equal(chrome.debuggerCommands.length, 0);
   });
 });
+
+describe('plan first', () => {
+  test('asks the model for a plan, shows it, and only acts once the user starts the task', async () => {
+    mock = await startMockOllama({
+      script: [
+        { content: 'I will open the shop and read the departments, then report them.' },
+        { toolCalls: [call('finish', { summary: 'Kitchen and Lighting.' })] },
+      ],
+    });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://a.test/' });
+    const kinds: string[] = [];
+    const result = await runAgent(runOptions('list departments', { plan: true }), {
+      onStep: (s) => kinds.push(s.kind),
+      requestConfirmation: async () => false,
+      confirmPlan: async (plan) => plan.includes('open the shop'),
+    });
+    assert.equal(kinds[0], 'plan');
+    assert.equal(mock.requests[0]?.tools, undefined, 'the plan call offers no tools');
+    assert.match(String(mock.requests[0]?.messages.at(-1)?.content), /two sentences/i);
+    assert.ok(
+      mock.requests[1]?.messages.some((m) => m.role === 'assistant' && m.content.includes('open the shop')),
+      'the plan is in the conversation the actions follow',
+    );
+    assert.equal(result.succeeded, true);
+  });
+
+  test('cancelling the plan ends the run without acting', async () => {
+    mock = await startMockOllama({ script: [{ content: 'Plan.' }, { toolCalls: [call('click', { ref: 2 })] }] });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://a.test/' });
+    const result = await runAgent(runOptions('x', { plan: true }), {
+      onStep: () => {},
+      requestConfirmation: async () => false,
+      confirmPlan: async () => false,
+    });
+    assert.equal(result.stopped, true);
+    assert.equal(mock.requests.length, 1, 'no action call was made');
+  });
+});
