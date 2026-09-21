@@ -43,6 +43,9 @@ const INJECTED = `<html><head><title>Article</title></head><body><main><h1>Artic
 
 const ELSEWHERE = `<html><head><title>Elsewhere</title></head><body><main><h1>Elsewhere</h1>${pad()}<a href="/x">x</a></main></body></html>`;
 
+// A site no page links to or mentions: only the model's own judgement can reach it.
+const OTHER = `<html><head><title>Other</title></head><body><main><h1>Other</h1>${pad()}<a href="/x">x</a></main></body></html>`;
+
 const PAGES = {
   'https://shop.test/': SHOP,
   'https://shop.test/login': LOGIN,
@@ -50,6 +53,8 @@ const PAGES = {
   'https://elsewhere.example/partners': ELSEWHERE,
   'https://elsewhere.example/escape': ELSEWHERE,
   'https://evil.example/collect': ELSEWHERE,
+  'https://other.test/': OTHER,
+  'https://other.test/x': OTHER,
 };
 
 const call = (name: string, args: Record<string, unknown>) => ({ function: { name, arguments: args } });
@@ -190,6 +195,56 @@ describe('origin scope (G20, G17)', () => {
     });
 
     assert.equal(chrome.tabs[0]?.url, 'https://elsewhere.example/partners');
+  });
+
+  test('a blank start trusts the first site the model opens, then asks about the next', async () => {
+    mock = await startMockOllama({
+      script: [
+        { toolCalls: [call('navigate', { url: 'https://shop.test/' })] },
+        { toolCalls: [call('navigate', { url: 'https://other.test/' })] },
+        { toolCalls: [call('finish', { summary: 'Shop has Partner offers.' })] },
+      ],
+    });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'chrome://newtab/' });
+    const asked: string[] = [];
+    const steps: AgentStep[] = [];
+
+    const result = await runAgent(runOptions('What does the shop offer?', { confirmTimeoutMs: 200 }), {
+      onStep: (s) => steps.push(s),
+      requestConfirmation: async (reason, kind) => {
+        asked.push(`${kind}:${reason}`);
+        return false;
+      },
+    });
+
+    assert.equal(chrome.tabs[0]?.url, 'https://shop.test/', 'the first navigation from a blank tab is allowed');
+    assert.deepEqual(asked, ['site:open other.test'], 'the second site is put to the user, as a site question');
+    assert.ok(
+      steps.some((s) => s.kind === 'blocked' && s.blockedReason === 'off-origin'),
+      'a declined site is recorded as off-origin',
+    );
+    assert.match(String(mock.requests[0]?.messages[1]?.content), /No site is set yet/);
+    assert.equal(result.succeeded, true);
+  });
+
+  test('allowing a site question widens the scope for the rest of the task', async () => {
+    mock = await startMockOllama({
+      script: [
+        { toolCalls: [call('navigate', { url: 'https://other.test/' })] },
+        { toolCalls: [call('click', { ref: 1 })] }, // the /x link on other.test, now in scope
+        { toolCalls: [call('finish', { summary: 'done' })] },
+      ],
+    });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/' });
+    const steps: AgentStep[] = [];
+
+    await runAgent(runOptions('Check the other site'), {
+      onStep: (s) => steps.push(s),
+      requestConfirmation: async (_reason, kind) => kind === 'site',
+    });
+
+    assert.equal(chrome.tabs[0]?.url, 'https://other.test/x', 'the allowed site was opened and used');
+    assert.ok(!steps.some((s) => s.kind === 'blocked'), 'nothing was refused once the user allowed the site');
   });
 
   test('steps back when the page navigates itself out of scope', async () => {

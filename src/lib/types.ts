@@ -149,6 +149,7 @@ export interface Observation {
 }
 
 export type AgentStepKind =
+  | 'plan'
   | 'thinking'
   | 'tool_call'
   | 'tool_result'
@@ -157,6 +158,9 @@ export type AgentStepKind =
   | 'error'
   | 'done'
   | 'stopped';
+
+/** What a confirmation is about: a risky same-site action, or opening a new site. */
+export type ConfirmationKind = 'action' | 'site';
 
 /** Why the harness refused an action the model asked for. */
 export type BlockedReason = 'off-origin' | 'credential-field' | 'needs-confirmation';

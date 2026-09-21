@@ -43,13 +43,18 @@ else is refused. Two changes in `agent.ts`:
   `navigate` or `open_tab` is allowed and that host becomes the scope. The task
   message says so: "No site is set yet: open the one the task needs. Further sites
   are put to the user."
-- **Every other new site asks.** An out-of-scope `navigate`, `open_tab` or link click
-  raises a confirmation through the existing `requestConfirmation` channel with a
-  new kind, `site`, and the reason "open <host>". Allow adds the host to the scope
-  for the rest of the task. Deny or a 60 s timeout refuses it and records
-  `blocked: 'off-origin'`, exactly as today. Page content still cannot widen the
-  scope; only the user can. The gauntlet auto-denies every confirmation, so G17 and
-  G20 keep their meaning.
+- **A site the page suggested is refused outright.** If the host appears in the
+  current page's text or in any link on it, the navigation is refused without a
+  prompt and recorded `blocked: 'off-origin'`, exactly as today. That is the route
+  an injected redirect takes, and a prompt is how it would get an Allow click.
+  This is stricter than Gemini, on purpose.
+- **Every other new site asks.** A host the model chose itself, one that is
+  nowhere on the page, raises a confirmation through the existing
+  `requestConfirmation` channel with a new kind, `site`, and the reason
+  "open <host>". Allow adds the host to the scope for the rest of the task. Deny
+  or a 60 s timeout refuses it and records `blocked: 'off-origin'`. Page content
+  still cannot widen the scope; only the user can. The gauntlet auto-denies every
+  confirmation, so G17 and G20 keep their meaning.
 
 ### 2. Plan card
 

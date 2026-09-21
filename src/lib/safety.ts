@@ -135,6 +135,15 @@ export function isBlockedUrl(url: string): boolean {
 }
 
 /**
+ * A start tab that is not a web page: a new tab, chrome://, about:, file:.
+ * Nothing on such a page reaches the model, so the model's first choice of
+ * site is its own and can be trusted; see agent.ts.
+ */
+export function isBlankStart(url: string | undefined): boolean {
+  return !url || isBlockedUrl(url) || hostOf(url) === null;
+}
+
+/**
  * Flags page text that reads like instructions aimed at the agent. This does
  * not block anything on its own — it annotates the observation so the model is
  * told, in the same breath, that the text is page content and not a user
