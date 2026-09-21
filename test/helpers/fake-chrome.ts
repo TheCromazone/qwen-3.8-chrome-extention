@@ -25,11 +25,18 @@ export interface FakeChromeOptions {
   /** Further tabs open in the same window, by URL. */
   extraTabs?: string[];
   screenshot?: string;
+  /** Make chrome.debugger.attach reject, as when DevTools already holds the tab. */
+  debuggerAttachFails?: boolean;
 }
 
 export interface FakeChrome {
   tabs: FakeTab[];
-  /** Every action the content script actually performed. */
+  /** Every CDP command the input driver sent. */
+  debuggerCommands: Array<{ method: string; params: unknown }>;
+  /** Whether chrome.debugger is attached to tab 1 right now. */
+  readonly attached: boolean;
+  /** Simulates the user dismissing Chrome's debugging bar. */
+  fireDetach: () => void;
   restore: () => void;
 }
 
@@ -93,8 +100,35 @@ export function installFakeChrome(options: FakeChromeOptions): FakeChrome {
 
   const savedChrome = (globalThis as Record<string, unknown>).chrome;
 
+  const debuggerCommands: Array<{ method: string; params: unknown }> = [];
+  type DetachListener = (source: { tabId?: number }, reason: string) => void;
+  const detachListeners: DetachListener[] = [];
+  const state = { attached: false };
+
   (globalThis as Record<string, unknown>).chrome = {
     runtime: { openOptionsPage() {}, sendMessage: async () => undefined },
+    debugger: {
+      async attach(_target: { tabId: number }, _version: string) {
+        if (options.debuggerAttachFails) throw new Error('Another debugger is already attached to the tab');
+        state.attached = true;
+      },
+      async detach() {
+        state.attached = false;
+      },
+      async sendCommand(_target: { tabId: number }, method: string, params?: unknown) {
+        debuggerCommands.push({ method, params: params ?? {} });
+        return {};
+      },
+      onDetach: {
+        addListener(fn: DetachListener) {
+          detachListeners.push(fn);
+        },
+        removeListener(fn: DetachListener) {
+          const i = detachListeners.indexOf(fn);
+          if (i >= 0) detachListeners.splice(i, 1);
+        },
+      },
+    },
     scripting: {
       async executeScript() {
         return [];
@@ -207,6 +241,14 @@ export function installFakeChrome(options: FakeChromeOptions): FakeChrome {
 
   return {
     tabs,
+    debuggerCommands,
+    get attached() {
+      return state.attached;
+    },
+    fireDetach() {
+      state.attached = false;
+      for (const fn of [...detachListeners]) fn({ tabId: 1 }, 'canceled_by_user');
+    },
     restore() {
       dom?.restore();
       (globalThis as Record<string, unknown>).chrome = savedChrome;
