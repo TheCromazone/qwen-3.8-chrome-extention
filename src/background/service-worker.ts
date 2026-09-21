@@ -42,14 +42,15 @@ chrome.runtime.onMessage.addListener((message: { type?: string; status?: Status;
 
   if (message.status === 'waiting' || message.status === 'done') {
     const title = (message.title ?? '').slice(0, 60) || 'Qwen task';
-    chrome.notifications
-      .create({
+    chrome.notifications.create(
+      {
         type: 'basic',
         iconUrl: 'icons/icon128.png',
         title,
         message: message.status === 'waiting' ? 'Waiting for your help' : 'Done',
         silent: true,
-      })
-      .catch(() => undefined);
+      },
+      () => void chrome.runtime.lastError, // a blocked notification is not an error worth logging
+    );
   }
 });
