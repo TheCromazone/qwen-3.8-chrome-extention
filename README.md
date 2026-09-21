@@ -15,12 +15,19 @@ extension pulls the readable text out of the page, adds your selection if you
 have one, and adds the video transcript if you are on YouTube, then streams the
 answer into the side panel. No clicking, no loop; it should feel immediate.
 
-**Agent** — you describe a task and it works the page: clicking, typing,
-scrolling, following links, opening tabs, reading transcripts. Every step is
-shown live in the side panel and there is a Stop button that takes effect
-immediately. A task stays on the site it started on unless you name another
-site in the task ("compare this with the same boot on amazon.com"), which is
-how you tell it where it is allowed to go.
+**Agent** — you describe a task and it works the page the way Gemini in Chrome
+does. It first shows you a two-sentence plan with Start task and Cancel. Then it
+takes the tab: Chrome's "started debugging this browser" bar appears, a cursor
+glides to each thing it clicks or types into, and a "Take over task" pill sits at
+the top of the page. Every step is listed in the panel in plain English
+("Clicking "Reply"", "Typing "kettle" into "Search the shop"") with a live chip on
+the one in flight, and the run ends with a summary and a Task done badge. Press
+the pill, or Escape in the page, to pause; dismiss Chrome's bar to stop it.
+
+A task started from a new tab opens whichever site the model picks. Started on a
+page, it stays on that site plus any you named in the task ("compare this with
+the same boot on amazon.com"). Any other site the model wants to visit is put to
+you first, unless the page suggested it, in which case it is refused outright.
 
 Ask mode also knows about your other tabs: ask "which of my open tabs is the
 better deal" and it reads each one and answers with the contents attributed to
@@ -134,12 +141,14 @@ Also worth knowing:
 Three rules are enforced in code and cannot be switched off:
 
 - **A task is fenced to its sites.** The site it started on, plus any site you
-  named in the task. A link, a `navigate`, or a page that redirects itself
-  anywhere else is refused and recorded, and the agent is told to carry on or
-  finish and say which site it needed. It is refused rather than asked about on
-  purpose: a confirmation that pops up mid-task with a destination the page
-  supplied is exactly how prompt injection succeeds in practice, because people
-  click Allow. If a task genuinely needs another site, say so in the task.
+  named in the task, plus the first site the model opens when the task started
+  from a blank tab (nothing on a blank tab can have chosen it). A destination
+  the current page mentions or links to is never put to you: a link, a
+  `navigate`, or a page that redirects itself to one is refused and recorded,
+  because a confirmation that pops up mid-task with a destination the page
+  supplied is exactly how prompt injection succeeds in practice — people click
+  Allow. A site the model came up with on its own is asked about, with a card
+  that names the host and reminds you to think before continuing.
 - **Password and payment fields are never filled.** Whatever the model was told,
   by you or by the page. The run ends there and asks you to sign in yourself.
   This is checked against the live field in the page as well as in the agent,
