@@ -13,6 +13,11 @@ export interface InputDriver {
   click(x: number, y: number): Promise<void>;
   insertText(text: string): Promise<void>;
   pressKey(key: 'Enter' | 'Tab' | 'Escape'): Promise<void>;
+  /**
+   * A PNG of this tab as base64, whether or not it is the one on screen, so the
+   * user can be on another tab while the agent looks at its own. Null in DOM mode.
+   */
+  screenshot(): Promise<string | null>;
   detach(): Promise<void>;
   /** Fires once if Chrome or the user detaches the debugger while a task runs. */
   onDetached(listener: () => void): void;
@@ -26,6 +31,7 @@ export const DOM_INPUT: InputDriver = {
   click: async () => {},
   insertText: async () => {},
   pressKey: async () => {},
+  screenshot: async () => null,
   detach: async () => {},
   onDetached: () => {},
 };
@@ -49,9 +55,9 @@ export async function attachInputDriver(tabId: number): Promise<InputDriver> {
     mode = 'dom';
   }
 
-  const send = async (method: string, params: Record<string, unknown>): Promise<void> => {
-    if (mode === 'dom') return;
-    await chrome.debugger.sendCommand(target, method, params);
+  const send = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    if (mode === 'dom') return undefined;
+    return chrome.debugger.sendCommand(target, method, params);
   };
 
   return {
@@ -71,6 +77,10 @@ export async function attachInputDriver(tabId: number): Promise<InputDriver> {
       const base = { key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
       await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...(key === 'Enter' ? { text: '\r' } : {}) });
       await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+    },
+    async screenshot() {
+      const result = (await send('Page.captureScreenshot', { format: 'png' })) as { data?: unknown } | undefined;
+      return typeof result?.data === 'string' && result.data ? result.data : null;
     },
     async detach() {
       if (mode === 'dom') return;

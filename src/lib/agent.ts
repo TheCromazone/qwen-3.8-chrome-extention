@@ -49,8 +49,8 @@ export interface AgentCallbacks {
   onToken?: (token: string, kind: 'content' | 'thinking') => void;
   /** Resolves true when the user approves a gated action or a new site. Unanswered for long enough counts as no. */
   requestConfirmation: (reason: string, kind?: ConfirmationKind) => Promise<boolean>;
-  /** Asked before every step. 'stop' ends the run as stopped by the user; used for pause and take-over. */
-  checkpoint?: () => Promise<'continue' | 'stop'>;
+  /** Asked before every step, with the tab the agent is on. 'stop' ends the run as stopped by the user; used for pause and take-over. */
+  checkpoint?: (tabId: number) => Promise<'continue' | 'stop'>;
   /** Shown the plan; resolves true to start the task, false to cancel it. */
   confirmPlan?: (plan: string) => Promise<boolean>;
 }
@@ -229,7 +229,7 @@ async function runLoop(
   while (settings.maxSteps === 0 || iteration < settings.maxSteps) {
     if (signal.aborted) return finish('Stopped by the user.', false, true);
     if (state.takenOver) return finish('You took over. Stopped after the current step.', false, true);
-    if (callbacks.checkpoint && (await callbacks.checkpoint()) === 'stop') {
+    if (callbacks.checkpoint && (await callbacks.checkpoint(state.tabId)) === 'stop') {
       return finish('Stopped by the user.', false, true);
     }
     iteration += 1;
@@ -611,9 +611,14 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
       if (!ctx.canSee) {
         return { text: 'Screenshots are unavailable: this model does not report image support, or they are off in settings.' };
       }
-      const tab = await chrome.tabs.get(tabId);
-      if (tab.windowId === undefined) return { text: 'Error: could not identify the window to capture.' };
-      const image = await tabs.captureScreenshot(tab.windowId);
+      // Through the debugger the capture is of this tab whether or not it is on
+      // screen, so the user can be working in another tab meanwhile.
+      let image = await ctx.input.screenshot();
+      if (!image) {
+        const tab = await chrome.tabs.get(tabId);
+        if (tab.windowId === undefined) return { text: 'Error: could not identify the window to capture.' };
+        image = await tabs.captureScreenshot(tab.windowId);
+      }
       return { text: 'Screenshot of the visible part of the page:', images: [image] };
     }
 

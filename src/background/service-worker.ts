@@ -32,13 +32,15 @@ const BADGE: Record<Status, { text: string; color: string }> = {
 };
 let clearTimer: ReturnType<typeof setTimeout> | undefined;
 
-chrome.runtime.onMessage.addListener((message: { type?: string; status?: Status; title?: string }) => {
+chrome.runtime.onMessage.addListener((message: { type?: string; status?: Status; title?: string; tabId?: number }) => {
   if (message?.type !== 'qwen-status' || !message.status) return;
   const badge = BADGE[message.status];
-  void chrome.action.setBadgeBackgroundColor({ color: badge.color });
-  void chrome.action.setBadgeText({ text: badge.text });
+  // With a tabId the badge marks the tab the agent is working in, and only that one.
+  const scope = message.tabId !== undefined ? { tabId: message.tabId } : {};
+  void chrome.action.setBadgeBackgroundColor({ color: badge.color, ...scope });
+  void chrome.action.setBadgeText({ text: badge.text, ...scope });
   clearTimeout(clearTimer);
-  if (message.status === 'done') clearTimer = setTimeout(() => void chrome.action.setBadgeText({ text: '' }), 10_000);
+  if (message.status === 'done') clearTimer = setTimeout(() => void chrome.action.setBadgeText({ text: '', ...scope }), 10_000);
 
   if (message.status === 'waiting' || message.status === 'done') {
     const title = (message.title ?? '').slice(0, 60) || 'Qwen task';

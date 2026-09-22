@@ -8,7 +8,13 @@ It covers what Chrome's "Ask Gemini" does (ask about this page, summarise it,
 pull an answer out of a video) and adds an agent mode that clicks through sites
 on its own to get something done.
 
-## Two modes
+## Two modes, one box
+
+There is no switch to press. Each message is routed on its own: a question or a
+request for a draft is answered from the page, and anything that needs clicking,
+typing or another site runs as a task. Obvious phrasings are settled instantly;
+the rest go to the model with a two-way grammar, which takes a few hundred
+milliseconds. The panel says which it chose under your message.
 
 **Ask** — one question, one answer, about the page in front of you. The
 extension pulls the readable text out of the page, adds your selection if you
@@ -18,11 +24,14 @@ answer into the side panel. No clicking, no loop; it should feel immediate.
 **Agent** — you describe a task and it works the page the way Gemini in Chrome
 does. It first shows you a two-sentence plan with Start task and Cancel. Then it
 takes the tab: Chrome's "started debugging this browser" bar appears, a cursor
-glides to each thing it clicks or types into, and a "Take over task" pill sits at
-the top of the page. Every step is listed in the panel in plain English
-("Clicking "Reply"", "Typing "kettle" into "Search the shop"") with a live chip on
-the one in flight, and the run ends with a summary and a Task done badge. Press
-the pill, or Escape in the page, to pause; dismiss Chrome's bar to stop it.
+glides to each thing it clicks or types into, and the tab's title gets a ✦ so
+you can see where it is working from any other tab. The agent stays on that
+tab, screenshots it even when it is not on screen, and the chip above the
+composer names it and jumps to it. Every step is listed in the panel as a
+timeline in plain English ("Clicking "Reply"", "Typing "kettle" into "Search
+the shop"") with a ring that pulses on the one in flight, and the run ends with
+a summary and a Task done badge. Press Take over in the panel, or Escape in the
+page, to pause; dismiss Chrome's bar to stop it.
 
 A task started from a new tab opens whichever site the model picks. Started on a
 page, it stays on that site plus any you named in the task ("compare this with
@@ -132,7 +141,10 @@ Also worth knowing:
 - **Maximum agent steps** is off by default (0), because a local model costs
   nothing but time. Set a number to cap a run. What ends a run that is going
   nowhere is the stuck detector — three actions in a row that leave the page
-  unchanged — the "Take over task" pill in the page, and Stop.
+  unchanged — Take over, and Stop. A run that keeps going is also kept inside
+  the model's context window: older observations are trimmed to one line as
+  the conversation grows, and a request Ollama still refuses is trimmed hard
+  and retried once. If a run does fail, the error offers Retry and Reload.
 - **Ask before buying, sending, deleting or submitting** is off by default,
   because a prompt on every submit made agent mode feel like a form to fill in.
   Turn it on for sites where a wrong click costs money. An unanswered prompt is

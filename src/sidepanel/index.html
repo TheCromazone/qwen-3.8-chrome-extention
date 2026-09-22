@@ -8,15 +8,18 @@
   </head>
   <body>
     <header class="bar">
-      <div class="modes" role="tablist" aria-label="Mode">
-        <button id="mode-ask" class="mode is-active" role="tab" aria-selected="true">Ask</button>
-        <button id="mode-agent" class="mode" role="tab" aria-selected="false">Agent</button>
-      </div>
+      <div class="brand"><span class="brand-mark">✦</span><span>Qwen</span></div>
       <button id="open-settings" class="icon-button" title="Settings" aria-label="Settings">&#9881;</button>
     </header>
 
     <p id="status" class="status" role="status"></p>
-    <p id="error" class="error-banner" role="alert" data-testid="qwen-error" hidden></p>
+    <div id="error" class="error-banner" role="alert" data-testid="qwen-error" hidden>
+      <p id="error-text"></p>
+      <div class="card-actions">
+        <button id="error-reload" type="button" class="mag">Reload extension</button>
+        <button id="error-retry" type="button" class="mag is-primary">Retry</button>
+      </div>
+    </div>
 
     <main id="transcript" class="transcript" aria-live="polite" data-testid="qwen-messages"></main>
 
@@ -24,8 +27,8 @@
       <div class="card-head"><span id="confirm-icon" class="card-icon">!</span><span id="confirm-title">Allow this?</span></div>
       <p id="confirm-text"></p>
       <div class="card-actions">
-        <button id="confirm-deny">Skip</button>
-        <button id="confirm-allow" class="primary">Allow</button>
+        <button id="confirm-deny" type="button" class="mag">Skip</button>
+        <button id="confirm-allow" type="button" class="mag is-primary">Allow</button>
       </div>
     </div>
 
@@ -34,35 +37,36 @@
       <p class="card-note">The agent picks the sites it needs. You can take over at any time.</p>
       <p id="plan-text"></p>
       <div class="card-actions">
-        <button id="plan-cancel">Cancel</button>
-        <button id="plan-start" class="primary">Start task</button>
+        <button id="plan-cancel" type="button" class="mag">Cancel</button>
+        <button id="plan-start" type="button" class="mag is-primary">Start task</button>
       </div>
     </div>
 
     <div id="paused" class="card paused" hidden>
-      <div class="card-head"><span class="card-icon">⏸</span><span>Paused — you are in control</span></div>
+      <div class="card-head"><span class="card-icon">⏸</span><span>Paused · you are in control</span></div>
       <div class="card-actions">
-        <button id="paused-stop">Stop</button>
-        <button id="paused-resume" class="primary">Resume</button>
+        <button id="paused-stop" type="button" class="mag">Stop</button>
+        <button id="paused-resume" type="button" class="mag is-primary">Resume</button>
       </div>
     </div>
 
     <form id="composer" class="composer">
       <div class="composer-chips">
-        <div id="sharing" class="sharing" hidden><span class="sharing-dot"></span><span id="sharing-text"></span></div>
+        <button id="sharing" type="button" class="sharing" hidden><span class="sharing-dot"></span><span id="sharing-text"></span></button>
         <span id="bypass-note" class="bypass-note" hidden title="The agent will not ask before opening new sites or taking risky actions. Change this in settings.">Bypass permissions on</span>
       </div>
       <textarea
         id="input"
         rows="2"
-        placeholder="Ask about this page…"
+        placeholder="Ask about this page, or tell me what to do…"
         aria-label="Message"
         data-testid="qwen-input"
       ></textarea>
       <div class="composer-actions">
         <span id="context-note" class="context-note"></span>
-        <button id="stop" type="button" class="danger" hidden>Stop</button>
-        <button id="send" type="submit" class="primary" data-testid="qwen-send">Send</button>
+        <button id="takeover" type="button" class="mag" hidden>Take over</button>
+        <button id="stop" type="button" class="mag is-danger" hidden>Stop</button>
+        <button id="send" type="submit" class="mag is-primary" data-testid="qwen-send">Send</button>
       </div>
     </form>
 

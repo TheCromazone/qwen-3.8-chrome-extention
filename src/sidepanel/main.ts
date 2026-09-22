@@ -4,14 +4,17 @@
  * steps are also written to extension storage as they happen, so closing and
  * reopening the panel shows what the last run did rather than a blank pane.
  *
- * A task is drawn the way Gemini's panel draws one: the request, a plan card,
- * a "Task started" badge, a list of plain-English steps with a live chip on
- * the one in flight, then the summary and a "Task done" badge.
+ * There is no Ask / Agent switch: each message is routed by lib/route.ts. A
+ * task is drawn as a timeline — a status ring per step, a connector that
+ * lights up behind the agent — under a plan card, and it ends with a summary
+ * and a Task done badge. The agent stays on the tab it started in; the chip
+ * above the composer names that tab and jumps to it.
  */
 import { CONFIRM_TIMEOUT_MS, runAgent, type AgentResult } from '../lib/agent.ts';
 import { askAboutPage } from '../lib/ask.ts';
 import { humanizeStep } from '../lib/humanize.ts';
 import { OllamaClient, OllamaError } from '../lib/ollama.ts';
+import { decideMode } from '../lib/route.ts';
 import { loadSettings, onSettingsChanged } from '../lib/settings.ts';
 import { activeTab, overlay } from '../lib/tab-driver.ts';
 import type { AgentStep, ConfirmationKind, ModelCapabilities, RunMode, Settings } from '../lib/types.ts';
@@ -24,16 +27,18 @@ const el = <T extends HTMLElement>(id: string): T => {
 };
 
 const ui = {
-  modeAsk: el<HTMLButtonElement>('mode-ask'),
-  modeAgent: el<HTMLButtonElement>('mode-agent'),
   settings: el<HTMLButtonElement>('open-settings'),
   status: el<HTMLParagraphElement>('status'),
-  error: el<HTMLParagraphElement>('error'),
+  error: el<HTMLDivElement>('error'),
+  errorText: el<HTMLParagraphElement>('error-text'),
+  errorRetry: el<HTMLButtonElement>('error-retry'),
+  errorReload: el<HTMLButtonElement>('error-reload'),
   transcript: el<HTMLElement>('transcript'),
   composer: el<HTMLFormElement>('composer'),
   input: el<HTMLTextAreaElement>('input'),
   send: el<HTMLButtonElement>('send'),
   stop: el<HTMLButtonElement>('stop'),
+  takeover: el<HTMLButtonElement>('takeover'),
   contextNote: el<HTMLSpanElement>('context-note'),
   confirm: el<HTMLDivElement>('confirm'),
   confirmTitle: el<HTMLSpanElement>('confirm-title'),
@@ -48,16 +53,19 @@ const ui = {
   paused: el<HTMLDivElement>('paused'),
   pausedResume: el<HTMLButtonElement>('paused-resume'),
   pausedStop: el<HTMLButtonElement>('paused-stop'),
-  sharing: el<HTMLDivElement>('sharing'),
+  sharing: el<HTMLButtonElement>('sharing'),
   sharingText: el<HTMLSpanElement>('sharing-text'),
   bypassNote: el<HTMLSpanElement>('bypass-note'),
 };
 
 let settings: Settings = await loadSettings();
 let capabilities: ModelCapabilities | null = null;
-let mode: RunMode = 'ask';
 let controller: AbortController | null = null;
 const history: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+/** The tab a task is running in, so the chip can name it and the badge can mark it. */
+let runTab: { id: number; windowId: number | undefined; title: string } | null = null;
+/** What Retry re-runs after an error. */
+let lastRequest: { text: string; mode: RunMode } | null = null;
 
 onSettingsChanged((next) => {
   settings = next;
@@ -71,6 +79,25 @@ function refreshBypassNote(): void {
   ui.bypassNote.hidden = !settings.bypassPermissions;
 }
 
+/* -------------------------------------------------------- magnetic buttons */
+
+/** Scatters a few particles around a button; the stylesheet springs them to its centre on hover. */
+function magnetize(button: HTMLButtonElement, count = 10): void {
+  if (button.dataset.magnetized) return;
+  button.dataset.magnetized = '1';
+  for (let i = 0; i < count; i++) {
+    const p = document.createElement('span');
+    p.className = 'mag-p';
+    const angle = (i / count) * Math.PI * 2 + Math.random() * 0.6;
+    const radius = 26 + Math.random() * 30;
+    p.style.setProperty('--px', `${Math.round(Math.cos(angle) * radius * 1.6)}px`);
+    p.style.setProperty('--py', `${Math.round(Math.sin(angle) * radius)}px`);
+    button.append(p);
+  }
+}
+
+for (const button of document.querySelectorAll<HTMLButtonElement>('button.mag')) magnetize(button);
+
 /* ---------------------------------------------------------------- rendering */
 
 function setStatus(text: string, isError = false): void {
@@ -78,14 +105,15 @@ function setStatus(text: string, isError = false): void {
   ui.status.classList.toggle('is-error', isError);
 }
 
-function showError(text: string): void {
-  ui.error.textContent = text;
+function showError(text: string, canRetry = Boolean(lastRequest)): void {
+  ui.errorText.textContent = text;
+  ui.errorRetry.hidden = !canRetry;
   ui.error.hidden = false;
 }
 
 function hideError(): void {
   ui.error.hidden = true;
-  ui.error.textContent = '';
+  ui.errorText.textContent = '';
 }
 
 function addMessage(role: 'user' | 'assistant' | 'error', text = ''): HTMLDivElement {
@@ -104,31 +132,55 @@ function addDivider(text: string): void {
   ui.transcript.append(node);
 }
 
+/** The one-line note under a message saying what the panel decided to do with it. */
+function addRoute(text: string): void {
+  const node = document.createElement('div');
+  node.className = 'route';
+  const mark = document.createElement('span');
+  mark.className = 'brand-mark';
+  mark.textContent = '✦';
+  node.append(mark, document.createTextNode(text));
+  ui.transcript.append(node);
+  scrollToEnd();
+}
+
 function firstLine(text: string): string {
   const line = text.split('\n').find((l) => l.trim()) ?? '';
   return line.length > 90 ? `${line.slice(0, 90)}…` : line || '(empty)';
+}
+
+function clock(at: number): string {
+  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 function scrollToEnd(): void {
   ui.transcript.scrollTop = ui.transcript.scrollHeight;
 }
 
-function setRunning(running: boolean): void {
+function setRunning(running: boolean, agent = false): void {
   ui.send.disabled = running;
   ui.stop.hidden = !running;
+  ui.takeover.hidden = !(running && agent);
   ui.input.disabled = running;
   if (!running) hideConfirm();
 }
 
-/* ------------------------------------------------------------ the run view */
+/* --------------------------------------------------------------- timeline */
+
+const ICON = {
+  check: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg>',
+  clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>',
+  cross: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  dot: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5" fill="currentColor"/></svg>',
+};
 
 interface RunView {
   root: HTMLDivElement;
   steps: HTMLDetailsElement;
   list: HTMLDivElement;
-  /** The row for the action in flight. */
+  /** The item for the action in flight. */
   live: HTMLDivElement | null;
-  /** The muted reasoning line under the live row, filled as tokens stream. */
+  /** The muted reasoning line under the live item, filled as tokens stream. */
   thought: HTMLDivElement | null;
 }
 
@@ -146,7 +198,7 @@ function startRunView(task: string): void {
   const summary = document.createElement('summary');
   summary.textContent = 'Show steps';
   const list = document.createElement('div');
-  list.className = 'step-list';
+  list.className = 'tl';
   steps.append(summary, list);
   root.append(title, steps);
   ui.transcript.append(root);
@@ -170,14 +222,48 @@ function badge(text: string, variant: 'started' | 'done' | 'stopped'): void {
   scrollToEnd();
 }
 
-function settleLiveStep(state: 'done' | 'refused', chipText?: string): void {
+function timelineItem(title: string, status: 'live' | 'done' | 'refused' | 'note', at: number, description?: string): HTMLDivElement {
+  const item = document.createElement('div');
+  item.className = `tl-item is-${status}`;
+  const line = document.createElement('span');
+  line.className = 'tl-line';
+  const icon = document.createElement('span');
+  icon.className = 'tl-icon';
+  icon.innerHTML = status === 'live' ? ICON.clock : status === 'done' ? ICON.check : status === 'refused' ? ICON.cross : ICON.dot;
+  const body = document.createElement('div');
+  body.className = 'tl-body';
+  const head = document.createElement('div');
+  head.className = 'tl-head';
+  const heading = document.createElement('span');
+  heading.className = 'tl-title';
+  heading.textContent = title;
+  const time = document.createElement('time');
+  time.className = 'tl-time';
+  time.textContent = clock(at);
+  head.append(heading, time);
+  body.append(head);
+  if (description) {
+    const desc = document.createElement('div');
+    desc.className = 'tl-desc';
+    desc.textContent = description;
+    body.append(desc);
+  }
+  item.append(line, icon, body);
+  return item;
+}
+
+function settleLiveStep(state: 'done' | 'refused', why?: string): void {
   if (!view?.live) return;
-  view.live.classList.remove('is-live');
-  view.live.classList.add(`is-${state}`);
-  const chip = view.live.querySelector<HTMLSpanElement>('.chip');
-  if (chip) {
-    chip.className = `chip is-${state}`;
-    chip.textContent = chipText ?? (state === 'done' ? '✓' : 'Refused');
+  const item = view.live;
+  item.classList.remove('is-live');
+  item.classList.add(`is-${state}`);
+  const icon = item.querySelector<HTMLSpanElement>('.tl-icon');
+  if (icon) icon.innerHTML = state === 'done' ? ICON.check : ICON.cross;
+  if (why) {
+    const desc = document.createElement('div');
+    desc.className = 'tl-desc';
+    desc.textContent = why;
+    item.querySelector('.tl-body')?.append(desc);
   }
   view.live = null;
   view.thought = null;
@@ -186,17 +272,16 @@ function settleLiveStep(state: 'done' | 'refused', chipText?: string): void {
 function thoughtLine(): HTMLDivElement {
   if (view?.thought) return view.thought;
   const line = document.createElement('div');
-  line.className = 'thought';
-  (view?.live ?? view?.list ?? ui.transcript).append(line);
+  line.className = 'tl-desc is-thought';
+  const body = view?.live?.querySelector('.tl-body');
+  (body ?? view?.list ?? ui.transcript).append(line);
   if (view) view.thought = line;
   return line;
 }
 
-function note(text: string): void {
-  const node = document.createElement('p');
-  node.className = 'run-note';
-  node.textContent = text;
-  (view?.list ?? ui.transcript).append(node);
+function note(text: string, status: 'note' | 'refused' = 'note'): void {
+  const item = timelineItem(text, status, Date.now());
+  (view?.list ?? ui.transcript).append(item);
   scrollToEnd();
 }
 
@@ -218,20 +303,9 @@ function renderStep(step: AgentStep): void {
     case 'tool_call': {
       settleLiveStep('done');
       const human = humanizeStep(step.toolName ?? '', step.toolArgs ?? {}, step.target);
-      const row = document.createElement('div');
-      row.className = 'task-step is-live';
-      const line = document.createElement('div');
-      line.className = 'row';
-      const title = document.createElement('span');
-      title.className = 'step-title';
-      title.textContent = human.title;
-      const chip = document.createElement('span');
-      chip.className = 'chip is-live';
-      chip.textContent = human.verb;
-      line.append(title, chip);
-      row.append(line);
-      run.list.append(row);
-      run.live = row;
+      const item = timelineItem(human.title, 'live', step.at);
+      run.list.append(item);
+      run.live = item;
       run.thought = null;
       scrollToEnd();
       return;
@@ -239,27 +313,27 @@ function renderStep(step: AgentStep): void {
     case 'tool_result': {
       if (!run.live) return;
       const details = document.createElement('details');
-      details.className = 'step-detail';
+      details.className = 'tl-detail';
       const summary = document.createElement('summary');
       summary.textContent = firstLine(step.text);
       const pre = document.createElement('pre');
       pre.textContent = step.text;
       details.append(summary, pre);
-      run.live.append(details);
+      run.live.querySelector('.tl-body')?.append(details);
       return;
     }
-    case 'blocked':
-      settleLiveStep(
-        'refused',
-        step.blockedReason === 'off-origin' ? 'Site not allowed' : step.blockedReason === 'credential-field' ? 'Password field' : 'Not allowed',
-      );
-      note(step.text);
+    case 'blocked': {
+      const why =
+        step.blockedReason === 'off-origin' ? 'Site not allowed' : step.blockedReason === 'credential-field' ? 'Password field' : 'Not allowed';
+      if (run.live) settleLiveStep('refused', `${why}: ${firstLine(step.text)}`);
+      else note(step.text, 'refused');
       return;
+    }
     case 'message':
       note(step.text);
       return;
     case 'error':
-      settleLiveStep('refused', 'Problem');
+      settleLiveStep('refused', firstLine(step.text));
       addMessage('error', step.text);
       return;
     case 'done':
@@ -305,11 +379,6 @@ function finishJournal(answer: string): void {
 const STORED_STEP_CHARS = 6000;
 const STORED_STEPS_MAX = 400;
 
-/**
- * The journal lives in extension storage, which outlives the panel document
- * and the browser session both: a long task is exactly when someone closes
- * the panel, and the record has to be there when they come back.
- */
 async function persistRun(): Promise<void> {
   if (!currentRun) return;
   const steps = currentRun.steps.slice(-STORED_STEPS_MAX).map((step) =>
@@ -331,8 +400,6 @@ async function restoreLastRun(): Promise<void> {
   }
   if (!stored?.task || !Array.isArray(stored.steps)) return;
 
-  // The restored run is the current one until a new task starts, so the
-  // journal reads back the same after a reopen as it did before.
   currentRun = stored;
   addDivider(`Earlier ${stored.mode === 'ask' ? 'question' : 'task'} · ${new Date(stored.at).toLocaleTimeString()}`);
   addMessage('user', stored.task);
@@ -372,8 +439,10 @@ function requestConfirmation(description: string, kind: ConfirmationKind = 'acti
   ui.confirmText.textContent = isSite
     ? `The agent is about to act on ${host}. If this site has your personal or payment details, think before continuing. It is declined on its own after ${seconds} seconds.`
     : `${description} Allow it? It is declined on its own after ${seconds} seconds.`;
-  ui.confirmAllow.textContent = isSite ? 'Continue task' : 'Allow';
-  ui.confirmDeny.textContent = isSite ? "Don't use this site" : 'Skip';
+  ui.confirmAllow.replaceChildren(document.createTextNode(isSite ? 'Continue task' : 'Allow'));
+  ui.confirmDeny.replaceChildren(document.createTextNode(isSite ? "Don't use this site" : 'Skip'));
+  delete ui.confirmAllow.dataset.magnetized;
+  magnetize(ui.confirmAllow);
   ui.confirm.hidden = false;
   postStatus('waiting');
   scrollToEnd();
@@ -428,22 +497,30 @@ ui.planCancel.addEventListener('click', () => answerPlan?.(false));
 let takeoverRequested = false;
 let answerPause: ((decision: 'continue' | 'stop') => void) | null = null;
 
-chrome.runtime.onMessage.addListener((message: { type?: string }) => {
-  if (message?.type === 'qwen-takeover' && controller) takeoverRequested = true;
-});
+function requestTakeover(): void {
+  if (!controller) return;
+  takeoverRequested = true;
+  setStatus('Pausing after this step…');
+}
 
-async function checkpoint(): Promise<'continue' | 'stop'> {
+chrome.runtime.onMessage.addListener((message: { type?: string }) => {
+  if (message?.type === 'qwen-takeover') requestTakeover();
+});
+ui.takeover.addEventListener('click', requestTakeover);
+
+async function checkpoint(tabId: number): Promise<'continue' | 'stop'> {
   if (!takeoverRequested) return 'continue';
   takeoverRequested = false;
   ui.paused.hidden = false;
+  setStatus('Paused');
   postStatus('waiting');
-  const tab = await activeTab().catch(() => null);
-  if (tab?.id) void overlay(tab.id, { kind: 'paused', on: true });
+  void overlay(tabId, { kind: 'paused', on: true });
   return new Promise((resolve) => {
     answerPause = (decision) => {
       answerPause = null;
       ui.paused.hidden = true;
-      if (tab?.id) void overlay(tab.id, { kind: 'paused', on: false });
+      void overlay(tabId, { kind: 'paused', on: false });
+      setStatus(decision === 'continue' ? 'Working…' : 'Stopping…');
       postStatus('running');
       resolve(decision);
     };
@@ -453,14 +530,25 @@ async function checkpoint(): Promise<'continue' | 'stop'> {
 ui.pausedResume.addEventListener('click', () => answerPause?.('continue'));
 ui.pausedStop.addEventListener('click', () => answerPause?.('stop'));
 
-/** Task status for the toolbar badge and toasts; the service worker listens. */
+/** Task status for the toolbar badge and toasts; the service worker listens. The badge marks the run's tab only. */
 function postStatus(status: 'idle' | 'running' | 'waiting' | 'done' | 'stopped'): void {
-  void chrome.runtime.sendMessage({ type: 'qwen-status', status, title: currentRun?.task ?? '' }).catch(() => undefined);
+  void chrome.runtime
+    .sendMessage({ type: 'qwen-status', status, title: currentRun?.task ?? '', tabId: runTab?.id })
+    .catch(() => undefined);
 }
 
 /* ----------------------------------------------------------------- sharing */
 
 async function refreshSharing(): Promise<void> {
+  if (runTab) {
+    ui.sharing.hidden = false;
+    ui.sharing.classList.add('is-working');
+    ui.sharing.title = 'Jump to the tab the agent is working in';
+    ui.sharingText.textContent = `Working in "${runTab.title}"`;
+    return;
+  }
+  ui.sharing.classList.remove('is-working');
+  ui.sharing.title = '';
   try {
     const tab = await activeTab();
     ui.sharing.hidden = !tab.title;
@@ -470,8 +558,17 @@ async function refreshSharing(): Promise<void> {
   }
 }
 
+ui.sharing.addEventListener('click', () => {
+  if (!runTab) return;
+  void chrome.tabs.update(runTab.id, { active: true }).catch(() => undefined);
+  if (runTab.windowId !== undefined) void chrome.windows.update(runTab.windowId, { focused: true }).catch(() => undefined);
+});
+
 chrome.tabs.onActivated?.addListener(() => void refreshSharing());
-chrome.tabs.onUpdated?.addListener((_id, info) => {
+chrome.tabs.onUpdated?.addListener((id, info) => {
+  if (runTab && id === runTab.id && info.title) {
+    runTab.title = info.title.replace(/^✦ /, '');
+  }
   if (info.title || info.status === 'complete') void refreshSharing();
 });
 
@@ -526,7 +623,6 @@ async function runAsk(question: string): Promise<RunOutcome> {
     },
   );
 
-  // The streamed text can contain inline reasoning tags; the parsed answer wins.
   answer.textContent = result.answer || streamed || '(no answer)';
   history.push({ role: 'user', content: question }, { role: 'assistant', content: result.answer });
 
@@ -542,6 +638,8 @@ async function runAsk(question: string): Promise<RunOutcome> {
 
 async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
   const tab = await activeTab();
+  runTab = { id: tab.id!, windowId: tab.windowId, title: tab.title ?? tab.url ?? 'this tab' };
+  void refreshSharing();
   startRunView(task);
   postStatus('running');
   // Bypass skips the plan card too: a plan nobody is asked to start is just delay.
@@ -580,13 +678,15 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
     return { answer: result.summary, result };
   } finally {
     view = null;
+    runTab = null;
+    void refreshSharing();
     ui.plan.hidden = true;
     ui.paused.hidden = true;
   }
 }
 
-/** One entry point for the form and for the test bridge. */
-async function run(text: string, runMode: RunMode, opts: RunOpts = {}): Promise<RunOutcome> {
+/** One entry point for the form and for the test bridge. 'auto' lets the router decide. */
+async function run(text: string, runMode: RunMode | 'auto', opts: RunOpts = {}): Promise<RunOutcome> {
   if (controller) throw new Error('A run is already in progress.');
 
   ui.input.value = '';
@@ -594,12 +694,29 @@ async function run(text: string, runMode: RunMode, opts: RunOpts = {}): Promise<
   addMessage('user', text);
   controller = new AbortController();
   setRunning(true);
-  setStatus(runMode === 'ask' ? 'Reading the page…' : 'Working…');
-  startJournal(text, runMode);
+  setStatus(runMode === 'auto' ? 'Deciding…' : runMode === 'ask' ? 'Reading the page…' : 'Working…');
 
+  let mode: RunMode;
   try {
     if (!capabilities) await probeCapabilities();
-    const outcome = runMode === 'ask' ? await runAsk(text) : await runAgentTask(text, opts);
+    mode = runMode === 'auto' ? await decideMode(text, settings, capabilities, controller.signal) : runMode;
+  } catch (error) {
+    controller = null;
+    setRunning(false);
+    showError(describeError(error), false);
+    throw error;
+  }
+  if (runMode === 'auto') {
+    const where = (await activeTab().catch(() => null))?.title;
+    addRoute(mode === 'ask' ? 'Answering from this page' : `Running as a task${where ? ` in "${where}"` : ''}`);
+  }
+  lastRequest = { text, mode };
+  setRunning(true, mode === 'agent');
+  setStatus(mode === 'ask' ? 'Reading the page…' : 'Working…');
+  startJournal(text, mode);
+
+  try {
+    const outcome = mode === 'ask' ? await runAsk(text) : await runAgentTask(text, opts);
     finishJournal(outcome.answer);
     setStatus('');
     return outcome;
@@ -611,10 +728,11 @@ async function run(text: string, runMode: RunMode, opts: RunOpts = {}): Promise<
       showError(message);
       setStatus('');
     }
-    if (runMode === 'agent') postStatus('stopped');
+    if (mode === 'agent') postStatus('stopped');
     throw error;
   } finally {
     controller = null;
+    takeoverRequested = false;
     setRunning(false);
     ui.input.focus();
   }
@@ -626,7 +744,7 @@ ui.composer.addEventListener('submit', (event) => {
   event.preventDefault();
   const text = ui.input.value.trim();
   if (!text || controller) return;
-  run(text, mode).catch(() => {
+  run(text, 'auto').catch(() => {
     /* already shown in the error banner */
   });
 });
@@ -647,20 +765,16 @@ ui.stop.addEventListener('click', () => {
   setStatus('Stopping…');
 });
 
-function selectMode(next: RunMode): void {
-  mode = next;
-  const isAsk = next === 'ask';
-  ui.modeAsk.classList.toggle('is-active', isAsk);
-  ui.modeAgent.classList.toggle('is-active', !isAsk);
-  ui.modeAsk.setAttribute('aria-selected', String(isAsk));
-  ui.modeAgent.setAttribute('aria-selected', String(!isAsk));
-  ui.input.placeholder = isAsk
-    ? 'Ask about this page…'
-    : 'Describe a task, e.g. "find the cheapest flight to Lisbon on January 8th"';
-}
+ui.errorRetry.addEventListener('click', () => {
+  if (!lastRequest || controller) return;
+  const { text, mode } = lastRequest;
+  run(text, mode).catch(() => {
+    /* already shown in the error banner */
+  });
+});
 
-ui.modeAsk.addEventListener('click', () => selectMode('ask'));
-ui.modeAgent.addEventListener('click', () => selectMode('agent'));
+ui.errorReload.addEventListener('click', () => chrome.runtime.reload());
+
 ui.settings.addEventListener('click', () => chrome.runtime.openOptionsPage());
 
 /* -------------------------------------------------------------- test bridge */
@@ -698,6 +812,7 @@ void installTestBridge({
     answerPause?.('stop');
     history.length = 0;
     currentRun = null;
+    lastRequest = null;
     view = null;
     ui.transcript.replaceChildren();
     hideError();
@@ -706,7 +821,6 @@ void installTestBridge({
   },
 });
 
-selectMode('ask');
 await restoreLastRun();
 refreshBypassNote();
 void probeCapabilities();
