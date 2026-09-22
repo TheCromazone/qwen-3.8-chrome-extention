@@ -51,6 +51,9 @@ describe('decideMode', () => {
     const request = mock.requests[0]!;
     assert.deepEqual((request.format as { properties: { mode: { enum: string[] } } }).properties.mode.enum, ['ask', 'agent']);
     assert.equal(request.tools, undefined);
+    // Ollama reloads the model when num_ctx changes: 14s for the router, then
+    // 23s more for the request after it, measured on a 27B model.
+    assert.equal(request.options?.num_ctx, DEFAULT_SETTINGS.numCtx, 'the router must not change the context size');
   });
 
   test('does not call the model for a clear question', async () => {

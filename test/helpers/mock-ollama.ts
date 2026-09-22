@@ -20,12 +20,16 @@ export interface MockOllamaOptions {
   contextLength?: number;
   /** One entry per expected /api/chat call, in order. */
   script?: ScriptedTurn[];
+  /** What /api/ps reports as loaded. Undefined answers 404, as an older server would. */
+  loaded?: Array<{ name: string; context_length?: number }>;
 }
 
 export interface MockOllama {
   url: string;
   /** Every /api/chat body received, in order. */
   requests: ChatRequest[];
+  /** Every /api/generate body received, in order: model loads. */
+  loads: Array<Record<string, unknown>>;
   close: () => Promise<void>;
 }
 
@@ -34,6 +38,7 @@ export async function startMockOllama(options: MockOllamaOptions = {}): Promise<
   const models = options.models ?? ['qwen3.8:27b'];
   const script = [...(options.script ?? [])];
   const requests: ChatRequest[] = [];
+  const loads: Array<Record<string, unknown>> = [];
 
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -60,6 +65,13 @@ export async function startMockOllama(options: MockOllamaOptions = {}): Promise<
         return streamChat(res, script.shift() ?? { content: 'No scripted turn left.' });
       }
 
+      if (req.url === '/api/ps' && options.loaded) return json(res, { models: options.loaded });
+
+      if (req.url === '/api/generate') {
+        loads.push(body);
+        return json(res, { model: body.model, response: '', done: true, done_reason: 'load' });
+      }
+
       res.writeHead(404).end();
     });
   });
@@ -72,6 +84,7 @@ export async function startMockOllama(options: MockOllamaOptions = {}): Promise<
   return {
     url: `http://127.0.0.1:${address.port}`,
     requests,
+    loads,
     close: () => new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
   };
 }

@@ -123,6 +123,23 @@ export class OllamaClient {
   }
 
   /**
+   * Loads the model at the context size every request will use, so the first
+   * question does not wait 15-25s for a cold load. Skipped when /api/ps shows
+   * it already resident at that size, or when the server has no /api/ps (an
+   * older Ollama, or a stand-in); a generate call with no prompt only loads.
+   */
+  async warm(model: string, keepAlive: string | number, numCtx: number, signal?: AbortSignal): Promise<boolean> {
+    const ps = await fetch(this.url('/api/ps'), { signal }).catch(() => null);
+    if (!ps?.ok) return false;
+    const body = (await ps.json().catch(() => ({}))) as { models?: Array<{ name?: string; model?: string; context_length?: number }> };
+    const loaded = body.models?.find((m) => m.name === model || m.model === model);
+    if (loaded && (loaded.context_length === undefined || loaded.context_length === numCtx)) return false;
+    const res = await this.post('/api/generate', { model, keep_alive: keepAlive, options: { num_ctx: numCtx }, stream: false }, signal);
+    await res.body?.cancel();
+    return true;
+  }
+
+  /**
    * Streams a chat completion. Yields each decoded chunk so callers can render
    * tokens as they arrive; the caller is responsible for assembling the final
    * message (see `collectStream`).

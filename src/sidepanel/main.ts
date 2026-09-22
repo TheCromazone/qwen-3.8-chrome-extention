@@ -577,13 +577,25 @@ chrome.tabs.onUpdated?.addListener((id, info) => {
 async function probeCapabilities(): Promise<void> {
   setStatus(`Checking ${settings.model}…`);
   try {
-    capabilities = await new OllamaClient(settings.ollamaUrl).capabilities(settings.model);
+    const client = new OllamaClient(settings.ollamaUrl);
+    capabilities = await client.capabilities(settings.model);
     const can = [
       capabilities.vision ? 'images' : null,
       capabilities.tools ? 'tools' : null,
       capabilities.thinking ? 'thinking' : null,
     ].filter(Boolean);
-    setStatus(`${capabilities.model} · ${can.length ? can.join(', ') : 'text only'}`);
+    const ready = `${capabilities.model} · ${can.length ? can.join(', ') : 'text only'}`;
+    setStatus(ready);
+    // Load the model while the user is still typing, not on their first question.
+    const loading = `${ready} · loading into memory…`;
+    const slow = setTimeout(() => !controller && setStatus(loading), 400);
+    void client
+      .warm(settings.model, settings.keepAlive, settings.numCtx)
+      .catch(() => false)
+      .finally(() => {
+        clearTimeout(slow);
+        if (ui.status.textContent === loading) setStatus(ready);
+      });
   } catch (error) {
     capabilities = null;
     setStatus(describeError(error), true);

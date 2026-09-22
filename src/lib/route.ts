@@ -72,7 +72,9 @@ export async function decideMode(
         format: ROUTE_SCHEMA,
         ...(capabilities?.thinking ? { think: false } : {}),
         keep_alive: settings.keepAlive,
-        options: { temperature: 0, num_ctx: 2048, num_predict: 20 },
+        // num_ctx must match every other call: Ollama reloads the model when it
+        // changes, which measured 14s here and 23s more for the next real request.
+        options: { temperature: 0, num_ctx: settings.numCtx, num_predict: 20 },
       },
       signal,
     );

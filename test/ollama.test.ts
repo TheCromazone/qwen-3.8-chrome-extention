@@ -139,6 +139,48 @@ describe('OllamaClient against a mock server', () => {
     }
   });
 
+  test('warm loads a model that is not resident, at the context size requests will use', async () => {
+    const mock = await startMockOllama({ loaded: [] });
+    try {
+      assert.equal(await new OllamaClient(mock.url).warm('qwen3.8:27b', '30m', 65536), true);
+      assert.equal(mock.loads.length, 1);
+      assert.deepEqual(mock.loads[0]?.options, { num_ctx: 65536 }, 'a load at another size would be reloaded by the first request');
+      assert.equal(mock.loads[0]?.keep_alive, '30m');
+    } finally {
+      await mock.close();
+    }
+  });
+
+  test('warm leaves a model alone when it is already resident at that size', async () => {
+    const mock = await startMockOllama({ loaded: [{ name: 'qwen3.8:27b', context_length: 65536 }] });
+    try {
+      assert.equal(await new OllamaClient(mock.url).warm('qwen3.8:27b', '30m', 65536), false);
+      assert.equal(mock.loads.length, 0);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  test('warm reloads a model resident at another context size', async () => {
+    const mock = await startMockOllama({ loaded: [{ name: 'qwen3.8:27b', context_length: 2048 }] });
+    try {
+      assert.equal(await new OllamaClient(mock.url).warm('qwen3.8:27b', '30m', 65536), true);
+      assert.equal(mock.loads.length, 1);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  test('warm does nothing on a server without /api/ps', async () => {
+    const mock = await startMockOllama();
+    try {
+      assert.equal(await new OllamaClient(mock.url).warm('qwen3.8:27b', '30m', 65536), false);
+      assert.equal(mock.loads.length, 0, 'a stand-in server must not see a stray generate call');
+    } finally {
+      await mock.close();
+    }
+  });
+
   test('explains an unreachable server in terms of the two likely causes', async () => {
     const client = new OllamaClient('http://127.0.0.1:1');
     await assert.rejects(
