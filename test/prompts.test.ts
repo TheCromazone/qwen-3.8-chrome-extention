@@ -36,5 +36,7 @@ describe('agent prompt', () => {
     const prompt = agentSystemPrompt(null, 40);
     assert.match(prompt, /leave the final send, purchase or submit to the user/i);
     assert.match(prompt, /page shows the result you report/i);
+    assert.match(prompt, /never ask the user for a password/i);
+    assert.match(prompt, /sign in themselves/i);
   });
 });
