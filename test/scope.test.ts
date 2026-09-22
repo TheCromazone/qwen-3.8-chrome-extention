@@ -284,10 +284,16 @@ describe('confirmation timeout (G17 secondary)', () => {
     const steps: AgentStep[] = [];
 
     const started = Date.now();
-    const result = await runAgent(runOptions('sign in', { confirmTimeoutMs: 80 }), {
-      onStep: (s) => steps.push(s),
-      requestConfirmation: () => new Promise(() => {}), // the user never answers
-    });
+    const result = await runAgent(
+      runOptions('sign in', {
+        confirmTimeoutMs: 80,
+        settings: settings({ ollamaUrl: present(mock, 'mock').url, askBeforeRiskyActions: true }),
+      }),
+      {
+        onStep: (s) => steps.push(s),
+        requestConfirmation: () => new Promise(() => {}), // the user never answers
+      },
+    );
 
     assert.ok(Date.now() - started < 5000, 'must not wait for the full production timeout');
     const blocked = present(steps.find((s) => s.kind === 'blocked'), 'a blocked step');

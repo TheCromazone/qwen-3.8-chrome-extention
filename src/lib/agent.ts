@@ -416,7 +416,7 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
 
   /** Same-site consequential actions wait for the user; no answer means no. */
   const gate = async (assessment: { risky: boolean; reason: string }): Promise<ExecuteOutcome | null> => {
-    if (!assessment.risky || !settings.confirmRiskyActions) return null;
+    if (!assessment.risky || !settings.askBeforeRiskyActions) return null;
     const approved = await Promise.race([
       ctx.requestConfirmation(assessment.reason),
       new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ctx.confirmTimeoutMs)),

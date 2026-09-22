@@ -210,8 +210,12 @@ export interface Settings {
   useScreenshots: boolean;
   /** Ask the model to emit reasoning. Only honoured when the model reports thinking. */
   useThinking: boolean;
-  /** Pause for confirmation before consequential actions. See lib/safety.ts. */
-  confirmRiskyActions: boolean;
+  /**
+   * Pause for confirmation before consequential actions (buy, send, delete,
+   * submit). Off by default: a prompt on every submit is what made agent mode
+   * feel like a form to fill in. See lib/safety.ts for what counts as risky.
+   */
+  askBeforeRiskyActions: boolean;
   /**
    * Never ask: no plan card, no site card, no action card. The refusals that
    * are not asks (page-suggested destinations, password and payment fields,
@@ -231,6 +235,6 @@ export const DEFAULT_SETTINGS: Settings = {
   pageCharBudget: 0,
   useScreenshots: true,
   useThinking: false,
-  confirmRiskyActions: true,
+  askBeforeRiskyActions: false,
   bypassPermissions: false,
 };

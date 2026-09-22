@@ -133,9 +133,10 @@ Also worth knowing:
   nothing but time. Set a number to cap a run. What ends a run that is going
   nowhere is the stuck detector — three actions in a row that leave the page
   unchanged — the "Take over task" pill in the page, and Stop.
-- **Ask before buying, sending, deleting or submitting** is on by default. Leave
-  it on — see below. An unanswered prompt is declined after a minute, so a run
-  never hangs on it.
+- **Ask before buying, sending, deleting or submitting** is off by default,
+  because a prompt on every submit made agent mode feel like a form to fill in.
+  Turn it on for sites where a wrong click costs money. An unanswered prompt is
+  declined after a minute, so a run never hangs on it.
 
 ## Safety
 
@@ -157,9 +158,9 @@ Three rules are enforced in code and cannot be switched off:
 - **Browser-internal pages are off limits.** `chrome://`, other extensions,
   local files.
 
-And one that asks: clicking something that reads as a purchase, a send, a
-delete, or a confirmation, or submitting a form that is not a search, waits for
-you — with silence counting as no after a minute.
+And one that can ask, if you turn it on in settings: clicking something that
+reads as a purchase, a send, a delete, or a confirmation, or submitting a form
+that is not a search, waits for you — with silence counting as no after a minute.
 
 **Bypass permissions**, in settings, turns off every ask: the plan card, the
 site card and the action card. The agent starts at once, opens the sites it

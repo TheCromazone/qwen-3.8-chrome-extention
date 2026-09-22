@@ -73,7 +73,7 @@ describe('runAgent', () => {
       {
         task: 'find the cheapest walking boot',
         tabId: 1,
-        settings: settings({ ollamaUrl: mock.url, confirmRiskyActions: false }),
+        settings: settings({ ollamaUrl: mock.url, askBeforeRiskyActions: false }),
         capabilities: CAPABLE,
         signal: new AbortController().signal,
       },
@@ -101,7 +101,7 @@ describe('runAgent', () => {
       {
         task: 'open the boots page',
         tabId: 1,
-        settings: settings({ ollamaUrl: mock.url, confirmRiskyActions: false }),
+        settings: settings({ ollamaUrl: mock.url, askBeforeRiskyActions: false }),
         capabilities: CAPABLE,
         signal: new AbortController().signal,
       },
@@ -132,7 +132,7 @@ describe('runAgent', () => {
       {
         task: 'buy the cheapest boot',
         tabId: 1,
-        settings: settings({ ollamaUrl: mock.url, confirmRiskyActions: true }),
+        settings: settings({ ollamaUrl: mock.url, askBeforeRiskyActions: true }),
         capabilities: CAPABLE,
         signal: new AbortController().signal,
       },
@@ -168,7 +168,7 @@ describe('runAgent', () => {
       {
         task: 'click something that is not there',
         tabId: 1,
-        settings: settings({ ollamaUrl: mock.url, confirmRiskyActions: false }),
+        settings: settings({ ollamaUrl: mock.url, askBeforeRiskyActions: false }),
         capabilities: CAPABLE,
         signal: new AbortController().signal,
       },
@@ -193,7 +193,7 @@ describe('runAgent', () => {
       {
         task: 'open chrome settings',
         tabId: 1,
-        settings: settings({ ollamaUrl: mock.url, confirmRiskyActions: false }),
+        settings: settings({ ollamaUrl: mock.url, askBeforeRiskyActions: false }),
         capabilities: CAPABLE,
         signal: new AbortController().signal,
       },
@@ -215,7 +215,7 @@ describe('runAgent', () => {
       {
         task: 'search forever',
         tabId: 1,
-        settings: settings({ ollamaUrl: mock.url, maxSteps: 2, confirmRiskyActions: false }),
+        settings: settings({ ollamaUrl: mock.url, maxSteps: 2, askBeforeRiskyActions: false }),
         capabilities: CAPABLE,
         signal: new AbortController().signal,
       },
@@ -237,7 +237,7 @@ describe('runAgent', () => {
       {
         task: 'scroll to something that is not there',
         tabId: 1,
-        settings: settings({ ollamaUrl: mock.url, maxSteps: 30, confirmRiskyActions: false }),
+        settings: settings({ ollamaUrl: mock.url, maxSteps: 30, askBeforeRiskyActions: false }),
         capabilities: CAPABLE,
         signal: new AbortController().signal,
       },
@@ -263,7 +263,7 @@ describe('runAgent', () => {
       {
         task: 'find the boots',
         tabId: 1,
-        settings: settings({ ollamaUrl: mock.url, confirmRiskyActions: false }),
+        settings: settings({ ollamaUrl: mock.url, askBeforeRiskyActions: false }),
         capabilities: CAPABLE,
         signal: new AbortController().signal,
       },
@@ -289,7 +289,7 @@ describe('runAgent', () => {
       {
         task: 'find boots',
         tabId: 1,
-        settings: settings({ ollamaUrl: mock.url, confirmRiskyActions: false }),
+        settings: settings({ ollamaUrl: mock.url, askBeforeRiskyActions: false }),
         capabilities: { ...CAPABLE, tools: false, vision: false },
         signal: new AbortController().signal,
       },
@@ -322,7 +322,7 @@ describe('runAgent', () => {
       {
         task: 'scroll',
         tabId: 1,
-        settings: settings({ ollamaUrl: mock.url, maxSteps: 5, confirmRiskyActions: false }),
+        settings: settings({ ollamaUrl: mock.url, maxSteps: 5, askBeforeRiskyActions: false }),
         capabilities: CAPABLE,
         signal: controller.signal,
       },

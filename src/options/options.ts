@@ -20,7 +20,7 @@ const fields = {
   maxSteps: el<HTMLInputElement>('maxSteps'),
   useScreenshots: el<HTMLInputElement>('useScreenshots'),
   useThinking: el<HTMLInputElement>('useThinking'),
-  confirmRiskyActions: el<HTMLInputElement>('confirmRiskyActions'),
+  askBeforeRiskyActions: el<HTMLInputElement>('askBeforeRiskyActions'),
   bypassPermissions: el<HTMLInputElement>('bypassPermissions'),
 };
 
@@ -40,7 +40,7 @@ function render(settings: Settings): void {
   fields.maxSteps.value = String(settings.maxSteps);
   fields.useScreenshots.checked = settings.useScreenshots;
   fields.useThinking.checked = settings.useThinking;
-  fields.confirmRiskyActions.checked = settings.confirmRiskyActions;
+  fields.askBeforeRiskyActions.checked = settings.askBeforeRiskyActions;
   fields.bypassPermissions.checked = settings.bypassPermissions;
 }
 
@@ -56,7 +56,7 @@ function collect(): Settings {
     maxSteps: Number(fields.maxSteps.value),
     useScreenshots: fields.useScreenshots.checked,
     useThinking: fields.useThinking.checked,
-    confirmRiskyActions: fields.confirmRiskyActions.checked,
+    askBeforeRiskyActions: fields.askBeforeRiskyActions.checked,
     bypassPermissions: fields.bypassPermissions.checked,
   });
 }

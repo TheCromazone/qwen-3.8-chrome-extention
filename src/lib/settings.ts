@@ -44,10 +44,10 @@ export function coerceSettings(input: unknown): Settings {
     pageCharBudget: coercePageBudget(raw.pageCharBudget),
     useScreenshots: typeof raw.useScreenshots === 'boolean' ? raw.useScreenshots : DEFAULT_SETTINGS.useScreenshots,
     useThinking: typeof raw.useThinking === 'boolean' ? raw.useThinking : DEFAULT_SETTINGS.useThinking,
-    confirmRiskyActions:
-      typeof raw.confirmRiskyActions === 'boolean'
-        ? raw.confirmRiskyActions
-        : DEFAULT_SETTINGS.confirmRiskyActions,
+    // A new key on purpose: the old confirmRiskyActions defaulted to true and
+    // is stored in every profile that ever pressed Save, so honouring it would
+    // keep the prompt for exactly the people who asked for it to go.
+    askBeforeRiskyActions: raw.askBeforeRiskyActions === true,
     bypassPermissions: raw.bypassPermissions === true,
   };
 }
