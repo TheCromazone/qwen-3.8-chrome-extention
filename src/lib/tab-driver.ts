@@ -169,9 +169,9 @@ export function waitForLoad(tabId: number, timeoutMs = 15000): Promise<void> {
   });
 }
 
-/** Captures the visible viewport as base64 PNG, for models that can see. */
-export async function captureScreenshot(windowId: number): Promise<string> {
-  const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+/** Captures the visible viewport as base64, for models that can see. JPEG is a fifth of the size and reads the same to a model. */
+export async function captureScreenshot(windowId: number, format: 'png' | 'jpeg' = 'png'): Promise<string> {
+  const dataUrl = await chrome.tabs.captureVisibleTab(windowId, format === 'jpeg' ? { format, quality: 80 } : { format });
   const comma = dataUrl.indexOf(',');
   if (comma === -1) throw new TabError('Screenshot capture returned an unexpected format.');
   return dataUrl.slice(comma + 1);

@@ -736,6 +736,7 @@ async function runAsk(question: string): Promise<RunOutcome> {
     result.context.truncated ? 'truncated' : null,
     result.context.selection ? 'used your selection' : null,
     result.context.transcript?.length ? `${result.context.transcript.length} transcript cues` : null,
+    result.screenshot ? 'screenshot sent' : null,
   ].filter(Boolean);
   ui.contextNote.textContent = notes.join(' · ');
   return { answer: result.answer };
@@ -926,6 +927,39 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+/* ------------------------------------------------------ right-click prompts */
+
+interface PendingPrompt {
+  prompt: string;
+  windowId: number;
+  at: number;
+}
+
+/**
+ * Runs a prompt the right-click menu left for this window's panel. Always as a
+ * question: it can carry selected page text, which must never start a task.
+ */
+async function takePendingPrompt(): Promise<void> {
+  let pending: PendingPrompt | undefined;
+  try {
+    pending = ((await chrome.storage.session.get('pendingPrompt')) as { pendingPrompt?: PendingPrompt }).pendingPrompt;
+  } catch {
+    return;
+  }
+  if (!pending) return;
+  const here = await chrome.windows.getCurrent().catch(() => null);
+  if (here?.id !== undefined && pending.windowId !== here.id) return; // another window's panel
+  await chrome.storage.session.remove('pendingPrompt').catch(() => undefined);
+  if (Date.now() - pending.at > 30_000 || controller) return;
+  run(pending.prompt, 'ask').catch(() => {
+    /* already shown in the error banner */
+  });
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes.pendingPrompt?.newValue) void takePendingPrompt();
+});
+
 /* -------------------------------------------------------------- test bridge */
 
 function pendingConfirmations(): Confirmation[] {
@@ -968,3 +1002,4 @@ refreshBypassNote();
 void probeCapabilities();
 void refreshSharing();
 ui.input.focus();
+void takePendingPrompt();

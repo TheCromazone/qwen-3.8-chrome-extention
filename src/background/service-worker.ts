@@ -1,13 +1,32 @@
 /**
  * The service worker is deliberately thin. An MV3 worker is torn down after
  * roughly 30 seconds idle, so nothing long-running lives here — the agent loop
- * runs in the side panel document instead. This only opens the panel.
+ * runs in the side panel document instead. This opens the panel, offers the
+ * right-click entries, and shows task status on the toolbar icon.
  */
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((error) => {
     console.error('Could not set side panel behaviour', error);
   });
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({ id: 'qwen-selection', title: 'Ask Qwen about "%s"', contexts: ['selection'] });
+    chrome.contextMenus.create({ id: 'qwen-page', title: 'Summarize this page with Qwen', contexts: ['page'] });
+  });
+});
+
+/**
+ * Right-click entry points. The panel is opened inside the click (Chrome only
+ * allows that during a user gesture) and picks the prompt up from session
+ * storage; the panel always runs it as a question, never through the router,
+ * because selected text is page content and must not be able to start a task.
+ */
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (tab?.windowId === undefined) return;
+  chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => undefined);
+  const selection = (info.selectionText ?? '').trim().slice(0, 2000);
+  const prompt = info.menuItemId === 'qwen-selection' && selection ? `Explain this: "${selection}"` : 'Summarize this page';
+  void chrome.storage.session.set({ pendingPrompt: { prompt, windowId: tab.windowId, at: Date.now() } });
 });
 
 chrome.action.onClicked.addListener((tab) => {

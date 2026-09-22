@@ -547,6 +547,49 @@ describe('askAboutPage', () => {
     assert.equal(contents.at(-1), 'And when?');
   });
 
+  test('sends a screenshot with a question about how the page looks, to a model that can see', async () => {
+    mock = await startMockOllama({ script: [{ content: 'A bar chart.' }, { content: 'It costs 89 pounds.' }] });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/boots', screenshot: 'U0NSRUVO' });
+    const ask = (question: string, caps: ModelCapabilities) =>
+      askAboutPage({
+        question,
+        tabId: 1,
+        settings: settings({ ollamaUrl: mock!.url }),
+        capabilities: caps,
+        history: [],
+        signal: new AbortController().signal,
+      });
+
+    const visual = await ask('What does the chart show?', CAPABLE);
+    assert.equal(visual.screenshot, true);
+    assert.deepEqual(mock.requests[0]?.messages.at(-1)?.images, ['U0NSRUVO']);
+
+    const plain = await ask('How much are the boots?', CAPABLE);
+    assert.equal(plain.screenshot, false, 'a text question on a text page stays text: pixels are slow');
+    assert.equal(mock.requests[1]?.messages.some((m) => m.images?.length), false);
+  });
+
+  test('sends a screenshot when the page has almost no text, but never to a model that cannot see', async () => {
+    mock = await startMockOllama({ script: [{ content: '41.8' }, { content: 'I cannot see it.' }] });
+    chrome = installFakeChrome({
+      pages: { 'https://dash.test/': '<html><head><title>Dashboard</title></head><body><canvas></canvas></body></html>' },
+      startUrl: 'https://dash.test/',
+    });
+    const ask = (caps: ModelCapabilities) =>
+      askAboutPage({
+        question: 'What is the current reading?',
+        tabId: 1,
+        settings: settings({ ollamaUrl: mock!.url }),
+        capabilities: caps,
+        history: [],
+        signal: new AbortController().signal,
+      });
+
+    assert.equal((await ask(CAPABLE)).screenshot, true);
+    assert.equal((await ask({ ...CAPABLE, vision: false })).screenshot, false);
+    assert.equal(mock.requests[1]?.messages.some((m) => m.images?.length), false);
+  });
+
   test('drops the oldest exchanges when a long chat would not fit beside the page', async () => {
     mock = await startMockOllama({ script: [{ content: 'ok' }] });
     chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/boots' });

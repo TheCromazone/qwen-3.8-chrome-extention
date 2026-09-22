@@ -12,7 +12,8 @@
     "sidePanel",
     "debugger",
     "downloads",
-    "notifications"
+    "notifications",
+    "contextMenus"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {

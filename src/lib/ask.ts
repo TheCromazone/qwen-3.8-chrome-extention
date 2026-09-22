@@ -11,7 +11,7 @@ import { estimateTokens } from './context.ts';
 import { ASK_SYSTEM_PROMPT, renderPageContext } from './prompts.ts';
 import { isBlockedUrl, wrapUntrusted } from './safety.ts';
 import { resolvePageBudget } from './settings.ts';
-import { listTabs, readPage } from './tab-driver.ts';
+import { captureScreenshot, listTabs, readPage } from './tab-driver.ts';
 import type { ChatMessage, ModelCapabilities, PageContext, Settings } from './types.ts';
 
 export interface AskOptions {
@@ -31,14 +31,26 @@ export interface AskResult {
   context: PageContext;
   /** How many tabs' contents went to the model. */
   tabsRead: number;
+  /** Whether a screenshot of the page went with the question. */
+  screenshot: boolean;
 }
 
 /** Reading every tab costs a content-script round trip each; cap it. */
 const MAX_TABS = 6;
 
+/** Below this much readable text the page is mostly pixels: a canvas app, a map, a photo, a PDF. */
+const THIN_PAGE_CHARS = 300;
+
 /** Whether a question is about the set of open tabs rather than this one page. */
 export function mentionsTabs(question: string): boolean {
   return /\b(tabs?|open pages?|other (page|window)s?|across (my )?(pages|windows))\b/i.test(question);
+}
+
+/** Whether a question is about how something looks, which the page's text cannot answer. */
+export function isVisualQuestion(question: string): boolean {
+  return /\b(images?|pictures?|photos?|charts?|graphs?|plots?|diagrams?|maps?|screenshots?|screen|colou?rs?|logos?|icons?|layout|looks? like|visual(ly)?|shown)\b/i.test(
+    question,
+  );
 }
 
 export async function askAboutPage(
@@ -58,6 +70,14 @@ export async function askAboutPage(
 
   const context = await readPage(tabId, perTab, true);
   const currentIndex = Math.max(0, open.findIndex((tab) => tab.id === tabId));
+
+  // What the text cannot carry — a chart, a canvas app, a PDF, a photo — goes
+  // as a screenshot, to a model that can see. Only then: pixels are slow.
+  let image: string | null = null;
+  if (capabilities?.vision && settings.useScreenshots && (context.originalLength < THIN_PAGE_CHARS || isVisualQuestion(options.question))) {
+    const tab = open.find((t) => t.id === tabId);
+    if (tab?.active && tab.windowId !== undefined) image = await captureScreenshot(tab.windowId, 'jpeg').catch(() => null);
+  }
 
   const blocks = [wrapUntrusted('page', `Tab ${currentIndex + 1} (current)\n${renderPageContext(context)}`)];
 
@@ -88,7 +108,9 @@ export async function askAboutPage(
     { role: 'user', content: blocks.join('\n\n') },
     { role: 'assistant', content: 'I have read the page. What would you like to know about it?' },
     ...turns,
-    { role: 'user', content: options.question },
+    image
+      ? { role: 'user', content: `${options.question}\n\n(A screenshot of the visible part of the page is attached.)`, images: [image] }
+      : { role: 'user', content: options.question },
   ];
   // A long chat beside a long page would outgrow the window, and Ollama
   // refuses the whole request; the oldest exchanges go first.
@@ -117,5 +139,6 @@ export async function askAboutPage(
     thinking: (collected.thinking || thinking).trim(),
     context,
     tabsRead: readAll ? others.length + 1 : 1,
+    screenshot: Boolean(image),
   };
 }
