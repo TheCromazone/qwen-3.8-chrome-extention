@@ -26,14 +26,19 @@ export function estimateTokens(messages: ChatMessage[]): number {
   return Math.ceil(chars / CHARS_PER_TOKEN) + images * IMAGE_TOKENS;
 }
 
-function firstLine(text: string): string {
-  const line = text.split('\n').find((l) => l.trim()) ?? '';
+function clip(line: string): string {
   return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
 
+/**
+ * The first line (what the action did) and where it landed (title and URL), so
+ * a trimmed history still reads as a trail of pages the model can refer back to.
+ */
 function stub(message: ChatMessage): ChatMessage {
   const { images: _images, ...rest } = message;
-  return { ...rest, content: `${firstLine(message.content)}\n[earlier observation trimmed to save context]` };
+  const lines = message.content.split('\n');
+  const kept = new Set([lines.find((l) => l.trim()) ?? '', ...lines.filter((l) => /^(Page now|Starting page|URL): /.test(l))]);
+  return { ...rest, content: `${[...kept].map(clip).join('\n')}\n[earlier observation trimmed to save context]` };
 }
 
 /**

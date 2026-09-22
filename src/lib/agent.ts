@@ -31,7 +31,7 @@ import {
 import { formatElements } from '../content/elements.ts';
 import { formatTranscript } from '../content/youtube.ts';
 import * as tabs from './tab-driver.ts';
-import { DOM_INPUT, attachInputDriver, type InputDriver } from './input-driver.ts';
+import { DOM_INPUT, attachInputDriver, normalizeKey, type InputDriver } from './input-driver.ts';
 import type {
   AgentStep,
   BlockedReason,
@@ -298,7 +298,7 @@ async function runLoop(
     messages.push({ role: 'assistant', content, tool_calls: [{ function: { name, arguments: args } }] });
 
     if (name === FINISH_TOOL) {
-      const summary = argString(args, 'summary') ?? content.trim() ?? 'Done.';
+      const summary = argString(args, 'summary')?.trim() || content.trim() || 'Done.';
       const succeeded = argBool(args, 'succeeded', true);
       emit({ kind: 'done', text: summary });
       return finish(summary, succeeded);
@@ -491,7 +491,9 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
         await tabs.overlay(tabId, { kind: 'move', x: where.center.x, y: where.center.y, width: where.rect.width, height: where.rect.height });
         await pause(380);
         await ctx.input.click(where.center.x, where.center.y);
-        // locate() focused the field and selected its text, so the insert replaces it.
+        // The click put the caret where it landed, inside any text already
+        // there; select it all so the insert replaces it rather than splitting it.
+        await ctx.input.selectAll();
         await tabs.overlay(tabId, { kind: 'typing', on: true });
         await ctx.input.insertText(text);
         await tabs.overlay(tabId, { kind: 'typing', on: false });
@@ -528,17 +530,45 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
     }
 
     case 'press_key': {
-      const key = argString(args, 'key');
-      if (!key) return { text: 'Error: press_key needs a key name.' };
+      const raw = argString(args, 'key');
+      if (!raw) return { text: 'Error: press_key needs a key name.' };
+      const key = normalizeKey(raw);
+      // Enter submits a field or sends a message, and Space or Enter on a
+      // button presses it: the same consequences type_text and click are gated on.
+      if ((key === 'Enter' || key === ' ') && settings.askBeforeRiskyActions) {
+        const focused = await tabs.focusedElement(tabId).catch(() => null);
+        const assessment =
+          focused?.kind === 'editable'
+            ? key === 'Enter'
+              ? assessTyping(focused, true)
+              : { risky: false, reason: '' }
+            : assessClick(focused?.kind === 'control' ? focused : undefined);
+        const blocked = await gate(assessment);
+        if (blocked) return blocked;
+      }
+      const settle = key === 'Enter';
+      // Trusted through the debugger when attached: sites ignore a scripted
+      // ArrowDown or Enter, which is how a suggestion list is driven.
+      if (await ctx.input.pressKey(key)) return withObservation(ctx, `Pressed ${key === ' ' ? 'Space' : key}.`, { settle });
       const result = await tabs.performAction(tabId, { kind: 'press', key });
-      return withObservation(ctx, result.detail, { settle: key === 'Enter' });
+      return withObservation(ctx, result.detail, { settle });
     }
 
     case 'find_text': {
       const text = argString(args, 'text');
       if (!text) return { text: 'Error: find_text needs text to look for.' };
       const result = await tabs.performAction(tabId, { kind: 'find', text });
-      return { text: result.detail };
+      // A match was scrolled into view; show what is around it.
+      return result.ok ? withObservation(ctx, result.detail) : { text: result.detail };
+    }
+
+    case 'go_back': {
+      try {
+        await tabs.goBack(tabId);
+      } catch {
+        return { text: 'Error: there is no earlier page in this tab to go back to.' };
+      }
+      return withObservation(ctx, 'Went back to the previous page.', { settle: true });
     }
 
     case 'navigate': {
@@ -710,6 +740,7 @@ export function renderObservation(observation: Observation, label = 'Page now'):
     '',
     'Interactive elements:',
     formatElements(observation.elements, hostOf(observation.url) ?? undefined),
+    ...(observation.notice ? [`(${observation.notice})`] : []),
     '',
     wrapUntrusted('page_text', observation.text),
   ].join('\n');

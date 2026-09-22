@@ -25,7 +25,10 @@ export interface RiskAssessment {
 
 const SAFE: RiskAssessment = { risky: false, reason: '' };
 
-export function assessClick(element: InteractiveElement | undefined): RiskAssessment {
+/** What the assessments read: an indexed element, or the focused one a key press lands on. */
+type Named = Pick<InteractiveElement, 'name' | 'role'>;
+
+export function assessClick(element: Named | undefined): RiskAssessment {
   if (!element) return SAFE;
   for (const { pattern, reason } of CONSEQUENTIAL_PATTERNS) {
     if (pattern.test(element.name)) {
@@ -35,7 +38,7 @@ export function assessClick(element: InteractiveElement | undefined): RiskAssess
   return SAFE;
 }
 
-export function assessTyping(element: InteractiveElement | undefined, submit: boolean): RiskAssessment {
+export function assessTyping(element: Named | undefined, submit: boolean): RiskAssessment {
   if (!submit) return SAFE;
   const label = element?.name ? `"${element.name}"` : 'a form';
   // A submitted search box is routine; a submitted anything-else may not be.

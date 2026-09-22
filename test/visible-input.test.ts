@@ -68,9 +68,46 @@ describe('visible input through the debugger', () => {
 
     const methods = chrome.debuggerCommands.map((c) => c.method);
     assert.ok(methods.includes('Input.insertText'), 'text went through the debugger');
-    assert.equal(methods.filter((m) => m === 'Input.dispatchKeyEvent').length, 2, 'Enter was pressed once (down + up)');
     assert.ok(methods.filter((m) => m === 'Input.dispatchMouseEvent').length >= 6, 'both the field and the button were clicked');
     assert.equal(chrome.attached, false, 'the debugger is detached when the run ends');
+
+    // The click drops the caret wherever it lands, inside any text already in
+    // the field; selecting all after it is what makes the insert replace that text.
+    const keys = chrome.debuggerCommands.map((c, i) => ({ i, ...(c.params as { key?: string; commands?: string[]; type?: string }) }));
+    const insertAt = methods.indexOf('Input.insertText');
+    const lastClick = methods.lastIndexOf('Input.dispatchMouseEvent', insertAt);
+    const selectAll = keys.find((k) => k.commands?.includes('selectAll'));
+    assert.ok(selectAll && selectAll.i > lastClick && selectAll.i < insertAt, 'select-all sits between the click and the insert');
+    assert.deepEqual(
+      keys.filter((k) => k.i > insertAt && k.key === 'Enter').map((k) => k.type),
+      ['keyDown', 'keyUp'],
+      'Enter was pressed once after the text',
+    );
+  });
+
+  test('presses keys through the debugger, so a suggestion list responds to them', async () => {
+    mock = await startMockOllama({
+      script: [
+        { toolCalls: [call('press_key', { key: 'down' })] },
+        { toolCalls: [call('press_key', { key: 'F13' })] },
+        { toolCalls: [call('finish', { summary: 'ok' })] },
+      ],
+    });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://a.test/' });
+
+    await runAgent(runOptions('pick a suggestion', { inputMode: 'debugger' }), { onStep: () => {}, requestConfirmation: async () => false });
+
+    const keys = chrome.debuggerCommands
+      .filter((c) => c.method === 'Input.dispatchKeyEvent')
+      .map((c) => c.params as { type: string; key: string; windowsVirtualKeyCode: number });
+    assert.deepEqual(
+      keys.map((k) => [k.type, k.key, k.windowsVirtualKeyCode]),
+      [
+        ['rawKeyDown', 'ArrowDown', 40],
+        ['keyUp', 'ArrowDown', 40],
+      ],
+      'a key the driver has no code for falls back to page-script events instead',
+    );
   });
 
   test('a detach by the user stops the run as a take-over', async () => {

@@ -2,6 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { compactMessages, estimateTokens } from '../src/lib/context.ts';
 import type { ChatMessage } from '../src/lib/types.ts';
+import { present } from './helpers/present.ts';
 
 const page = (n: number): string => `Page now: Step ${n}\nURL: https://shop.test/${n}\n\n${'Lots of page text. '.repeat(300)}`;
 
@@ -46,6 +47,22 @@ describe('compactMessages', () => {
     assert.equal(whole.length, 1, 'only the newest observation is whole');
     assert.ok(out[2]!.content.includes('[earlier observation trimmed'), 'the starting page is stubbed too');
     assert.equal(out[1]!.content, 'Task: find the lamp.', 'the task is never stubbed');
+  });
+
+  test('a stub keeps where the action landed, not just what it did', () => {
+    const messages = conversation(6);
+    messages.push({
+      role: 'tool',
+      tool_name: 'click',
+      content: `Clicked [4].\n\nPage now: Lamps\nURL: https://shop.test/lamps (0% down the page)\n\n${'Lamp text. '.repeat(400)}`,
+    });
+    messages.push({ role: 'tool', tool_name: 'observe', content: page(7) }, { role: 'tool', tool_name: 'observe', content: page(8) }, { role: 'tool', tool_name: 'observe', content: page(9) });
+    const out = compactMessages(messages, estimateTokens(messages) - 1, 3);
+    const stub = present(out.find((m) => m.content.startsWith('Clicked [4].')), 'the stubbed click');
+    assert.equal(
+      stub.content,
+      'Clicked [4].\nPage now: Lamps\nURL: https://shop.test/lamps (0% down the page)\n[earlier observation trimmed to save context]',
+    );
   });
 
   test('counts screenshots as expensive', () => {

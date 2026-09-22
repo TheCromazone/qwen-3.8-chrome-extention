@@ -3,7 +3,7 @@
  * the service worker: an MV3 worker is torn down after ~30s idle, which would
  * kill a long agent run mid-step.
  */
-import type { ContentCommand, Located, PageAction, SettleResult } from '../content/page-agent.ts';
+import type { ContentCommand, Focused, Located, PageAction, SettleResult } from '../content/page-agent.ts';
 import type { ActionResult } from '../content/actions.ts';
 import type { OverlayOp } from '../content/overlay.ts';
 import type { Observation, PageContext, TranscriptCue } from './types.ts';
@@ -78,6 +78,12 @@ export async function performAction(tabId: number, action: PageAction): Promise<
 export async function locateElement(tabId: number, ref: number, focus = false): Promise<Located> {
   await ensureContentScript(tabId);
   return send<Located>(tabId, { command: 'locate', ref, focus });
+}
+
+/** The element that has focus, which is where a key press lands. */
+export async function focusedElement(tabId: number): Promise<Focused> {
+  await ensureContentScript(tabId);
+  return send<Focused>(tabId, { command: 'focused' });
 }
 
 /** Drives the in-page cursor and pill. Never throws: a page that cannot show it is not a failed action. */

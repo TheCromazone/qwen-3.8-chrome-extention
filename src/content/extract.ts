@@ -16,6 +16,49 @@ const BLOCK_TAGS = new Set([
 ]);
 
 /**
+ * Children as the page renders them: a shadow host shows its shadow tree and a
+ * <slot> shows what was assigned to it. Walking childNodes instead misses every
+ * web component's content (Reddit, Salesforce, Material web components).
+ */
+export function renderedChildren(node: Node): Node[] {
+  if (node.nodeType !== Node.ELEMENT_NODE) return Array.from(node.childNodes);
+  const el = node as Element;
+  if (el.shadowRoot) return Array.from(el.shadowRoot.childNodes);
+  if (el.tagName === 'SLOT') {
+    const assigned = (el as HTMLSlotElement).assignedNodes?.({ flatten: true }) ?? [];
+    if (assigned.length) return assigned;
+  }
+  return Array.from(el.childNodes);
+}
+
+/** The parent as rendered: a slotted node's slot, or a shadow root's host. */
+export function renderedParent(el: Element): Element | null {
+  if (el.assignedSlot) return el.assignedSlot;
+  if (el.parentElement) return el.parentElement;
+  const root = el.getRootNode?.();
+  return root && root !== el.ownerDocument && 'host' in root ? (root as ShadowRoot).host : null;
+}
+
+/** Elements whose text is never shown: code and inert markup, not SVG, whose <title> can name an icon button. */
+export const NON_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+
+/** Text of a subtree in rendered order, stopping once `max` characters are in hand. */
+export function renderedText(node: Node, max = 400): string {
+  let out = '';
+  const walk = (n: Node): void => {
+    if (out.length >= max) return;
+    if (n.nodeType === Node.TEXT_NODE) {
+      out += n.textContent ?? '';
+      return;
+    }
+    if (n.nodeType === Node.ELEMENT_NODE && NON_TEXT_TAGS.has((n as Element).tagName)) return;
+    for (const child of renderedChildren(n)) walk(child);
+  };
+  walk(node);
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/**
  * Picks the densest plausible content container, falling back to body. This is
  * deliberately simpler than Readability: the model tolerates some navigation
  * noise far better than it tolerates a missing article.
@@ -77,11 +120,19 @@ export function isVisible(el: Element): boolean {
   return true;
 }
 
+/** One line of extracted text and where it sits in the viewport (0, 0 when layout is unknown). */
+interface TextLine {
+  text: string;
+  top: number;
+  bottom: number;
+}
+
 /**
- * Walks the chosen container and emits readable text, keeping heading and list
- * structure so the model can tell a section title from a sentence.
+ * Walks the chosen container and emits readable lines, keeping heading and list
+ * structure so the model can tell a section title from a sentence. With
+ * `positions`, each line also records where its first text is on screen.
  */
-export function extractReadableText(doc: Document): string {
+function extractLines(doc: Document, positions: boolean): TextLine[] {
   const root = findMainContent(doc);
 
   const skip = new Set<Element>();
@@ -93,18 +144,38 @@ export function extractReadableText(doc: Document): string {
     }
   }
 
-  const lines: string[] = [];
+  const lines: TextLine[] = [];
   let current = '';
+  let top = 0;
+  let bottom = 0;
+  let measured = false;
+  const range = positions ? doc.createRange?.() : undefined;
+
+  const measure = (node: Node) => {
+    measured = true;
+    if (typeof range?.getBoundingClientRect !== 'function') return;
+    try {
+      range.selectNodeContents(node);
+      const rect = range.getBoundingClientRect();
+      top = rect.top;
+      bottom = rect.bottom;
+    } catch {
+      /* a node that cannot be measured keeps the last known position */
+    }
+  };
 
   const flush = () => {
     const line = current.replace(/\s+/g, ' ').trim();
-    if (line) lines.push(line);
+    if (line) lines.push({ text: line, top, bottom });
     current = '';
+    measured = false;
   };
 
   const visit = (node: Node): void => {
     if (node.nodeType === Node.TEXT_NODE) {
-      current += node.textContent ?? '';
+      const text = node.textContent ?? '';
+      if (!measured && text.trim()) measure(node);
+      current += text;
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
@@ -112,32 +183,93 @@ export function extractReadableText(doc: Document): string {
     const el = node as Element;
     if (BLOCKED_TAGS.has(el.tagName) || skip.has(el) || !isVisible(el)) return;
 
-    const heading = /^H[1-6]$/.test(el.tagName);
-    const listItem = el.tagName === 'LI';
-
-    if (heading) {
+    if (/^H[1-6]$/.test(el.tagName)) {
       flush();
-      const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
-      if (text) lines.push('', `${'#'.repeat(Number(el.tagName[1]))} ${text}`);
+      const text = renderedText(el, 2000);
+      if (text) {
+        measure(el);
+        lines.push({ text: '', top, bottom }, { text: `${'#'.repeat(Number(el.tagName[1]))} ${text}`, top, bottom });
+      }
+      measured = false;
       return; // Heading text is already captured whole.
     }
 
-    if (BLOCK_TAGS.has(el.tagName)) flush();
-    if (listItem) current += '- ';
+    // Custom elements are almost always laid out as blocks; running their
+    // text into the neighbours' would merge separate posts or cards.
+    const block = BLOCK_TAGS.has(el.tagName) || el.tagName.includes('-');
+    if (block) flush();
+    if (el.tagName === 'LI') current += '- ';
 
-    for (const child of Array.from(el.childNodes)) visit(child);
+    for (const child of renderedChildren(el)) visit(child);
 
-    if (BLOCK_TAGS.has(el.tagName)) flush();
+    if (block) flush();
   };
 
   visit(root);
   flush();
 
+  // Drop a blank line that follows another (or opens the text).
+  return lines.filter((line, i) => line.text || lines[i - 1]?.text);
+}
+
+function joinLines(lines: TextLine[]): string {
   return lines
-    .filter((line, i) => line || lines[i - 1])
+    .map((line) => line.text)
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+export function extractReadableText(doc: Document): string {
+  return joinLines(extractLines(doc, false));
+}
+
+/**
+ * The page text an agent step sees: all of it when it fits, otherwise the part
+ * on screen plus what follows, with the size of what was left out on either
+ * side. Head-and-tail trimming is right for a question about a whole page and
+ * wrong for an agent that scrolls: it would see the same text at every scroll
+ * position. Without layout (a parsed document) it falls back to that trim.
+ */
+export function readableTextNear(doc: Document, budget: number): { text: string; truncated: boolean } {
+  const lines = extractLines(doc, true);
+  const full = joinLines(lines);
+  if (full.length <= budget) return { text: full, truncated: false };
+
+  const height = doc.defaultView?.innerHeight ?? 0;
+  if (!height || !lines.some((line) => line.bottom > line.top)) return trimToBudget(full, budget);
+
+  const onScreen = (line: TextLine) => line.bottom > 0 && line.top < height;
+  const visible = lines.map((line, i) => (line.text && onScreen(line) ? i : -1)).filter((i) => i >= 0);
+  const distance = (line: TextLine) => (line.bottom <= 0 ? -line.bottom : line.top >= height ? line.top - height : 0);
+  // The median visible line, so one sticky element elsewhere in the DOM does
+  // not drag the window away from what is actually being read.
+  let start =
+    visible[Math.floor(visible.length / 2)] ??
+    lines.reduce((best, line, i) => (line.text && distance(line) < distance(lines[best]!) ? i : best), 0);
+  while (start > 0 && onScreen(lines[start - 1]!)) start--;
+
+  const cost = (i: number) => lines[i]!.text.length + 1;
+  let used = 0;
+  // A little of what is just above, so a sentence cut by the top edge stays whole.
+  while (start > 0 && used + cost(start - 1) <= budget * 0.15) used += cost(--start);
+  let end = start;
+  used = 0;
+  while (end < lines.length && used + cost(end) <= budget) used += cost(end++);
+  while (start > 0 && used + cost(start - 1) <= budget) used += cost(--start);
+  if (end === start) end = start + 1; // one line longer than the budget: clipped below
+
+  const count = (from: number, to: number) => lines.slice(from, to).reduce((n, line) => n + line.text.length + 1, 0);
+  const above = count(0, start);
+  const below = count(end, lines.length);
+  const text = [
+    above ? `[… ${above} characters above; scroll up or use find_text to reach them …]` : '',
+    joinLines(lines.slice(start, end)).slice(0, budget),
+    below ? `[… ${below} characters below; scroll down or use find_text to reach them …]` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  return { text, truncated: true };
 }
 
 /**

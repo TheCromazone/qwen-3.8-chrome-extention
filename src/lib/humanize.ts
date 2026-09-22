@@ -44,6 +44,8 @@ export function humanizeStep(name: string, args: Record<string, unknown>, target
       return { title: `Opening ${siteOf(args)}`, verb: 'Opening' };
     case 'open_tab':
       return { title: `Opening ${siteOf(args)} in a new tab`, verb: 'Opening' };
+    case 'go_back':
+      return { title: 'Going back a page', verb: 'Opening' };
     case 'scroll':
       return { title: `Scrolling ${String(args.direction ?? 'down')}`, verb: 'Scrolling' };
     case 'press_key':

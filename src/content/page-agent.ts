@@ -2,8 +2,8 @@
  * Content-script entry point. Injected on demand by the service worker; answers
  * extraction, observation and action commands over chrome.runtime messaging.
  */
-import { extractReadableText, getSelectionText, trimToBudget } from './extract.ts';
-import { formatElements, indexInteractiveElements, isSensitiveField, resolveRef } from './elements.ts';
+import { extractReadableText, getSelectionText, readableTextNear, trimToBudget } from './extract.ts';
+import { accessibleName, indexInteractiveElements, inferRole, isSensitiveField, resolveRef } from './elements.ts';
 import { fetchTranscript, isYouTubeWatchPage } from './youtube.ts';
 import {
   clickRef,
@@ -16,7 +16,7 @@ import {
   typeIntoRef,
   type ActionResult,
 } from './actions.ts';
-import { applyOverlay, type OverlayOp } from './overlay.ts';
+import { TITLE_MARK, applyOverlay, type OverlayOp } from './overlay.ts';
 import type { Observation, PageContext } from '../lib/types.ts';
 
 export type ContentCommand =
@@ -26,7 +26,15 @@ export type ContentCommand =
   | { command: 'settle'; maxMs?: number; quietMs?: number }
   | { command: 'act'; action: PageAction }
   | { command: 'locate'; ref: number; focus?: boolean }
+  | { command: 'focused' }
   | { command: 'overlay'; op: OverlayOp };
+
+/** The element a key press would land on, so Enter and Space can be gated like a submit or a click. */
+export interface Focused {
+  kind: 'editable' | 'control' | 'none';
+  name: string;
+  role: string;
+}
 
 export interface SettleResult {
   /** False when the page was still changing when the cap was hit. */
@@ -88,6 +96,8 @@ export async function handleCommand(message: ContentCommand): Promise<unknown> {
       return act(message.action);
     case 'locate':
       return locate(message.ref, message.focus ?? false);
+    case 'focused':
+      return focused();
     case 'overlay':
       applyOverlay(message.op);
       return { ok: true };
@@ -119,6 +129,18 @@ function locate(ref: number, focus: boolean): Located {
   };
 }
 
+function focused(): Focused {
+  let el = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return { kind: 'none', name: '', role: '' };
+  const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+  const editable =
+    el.tagName === 'INPUT'
+      ? !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(type)
+      : el.tagName === 'TEXTAREA' || Boolean((el as HTMLElement).isContentEditable) || el.closest('[contenteditable="true"], [contenteditable=""]') !== null;
+  return { kind: editable ? 'editable' : 'control', name: accessibleName(el), role: inferRole(el) };
+}
+
 async function extract(charBudget: number, includeTranscript: boolean): Promise<PageContext> {
   const raw = extractReadableText(document);
   const { text, truncated } = trimToBudget(raw, charBudget);
@@ -143,15 +165,23 @@ async function extract(charBudget: number, includeTranscript: boolean): Promise<
   };
 }
 
+/** Most interactive elements an observation lists. */
+const ELEMENT_LIMIT = 150;
+
 function observe(textBudget: number): Observation {
-  const elements = indexInteractiveElements(document);
-  const { text } = trimToBudget(extractReadableText(document), textBudget);
+  const stats = { truncated: false };
+  const elements = indexInteractiveElements(document, ELEMENT_LIMIT, stats);
+  const { text } = readableTextNear(document, textBudget);
   return {
     url: location.href,
-    title: document.title,
+    // The overlay marks the title while the agent works; that is not the page's.
+    title: document.title.startsWith(TITLE_MARK) ? document.title.slice(TITLE_MARK.length) : document.title,
     elements,
     text,
     scrollProgress: scrollProgress(),
+    notice: stats.truncated
+      ? `Only the ${ELEMENT_LIMIT} elements nearest the visible part of the page are listed; scroll to reach others.`
+      : undefined,
   };
 }
 
@@ -181,9 +211,18 @@ export async function settle(maxMs: number, quietMs: number): Promise<SettleResu
  * toggling is deliberately ignored, or a busy page would never settle.
  */
 function fingerprint(): string {
-  const elements = document.getElementsByTagName('*').length;
   const text = document.body?.textContent?.length ?? 0;
-  return `${location.href}|${elements}|${text}`;
+  return `${location.href}|${deepCount(document)}|${text}`;
+}
+
+/** Elements in the page including open shadow roots, where web components render late. */
+function deepCount(root: Document | ShadowRoot): number {
+  let count = 0;
+  for (const el of root.querySelectorAll('*')) {
+    count += 1;
+    if (el.shadowRoot) count += deepCount(el.shadowRoot);
+  }
+  return count;
 }
 
 async function act(action: PageAction): Promise<ActionResult> {

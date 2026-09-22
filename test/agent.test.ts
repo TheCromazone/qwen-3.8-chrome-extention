@@ -309,6 +309,96 @@ describe('runAgent', () => {
     assert.ok(!names.includes('take_screenshot'), 'a text-only model must not be offered screenshots');
   });
 
+  test('goes back to the previous page', async () => {
+    mock = await startMockOllama({
+      script: [
+        { toolCalls: [call('click', { ref: 3 })] },
+        { toolCalls: [call('go_back', {})] },
+        { toolCalls: [call('finish', { summary: 'back' })] },
+      ],
+    });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/' });
+
+    await runAgent(
+      {
+        task: 'open the boots and come back',
+        tabId: 1,
+        settings: settings({ ollamaUrl: mock.url }),
+        capabilities: CAPABLE,
+        signal: new AbortController().signal,
+      },
+      { onStep: () => {}, requestConfirmation: async () => true },
+    );
+
+    assert.equal(chrome.tabs[0]?.url, 'https://shop.test/');
+    const back = present(mock.requests[2]?.messages.at(-1), 'the go_back result');
+    assert.match(back.content, /Went back/);
+    assert.match(back.content, /Page now: Catalogue/);
+  });
+
+  test('find_text shows the page around the match', async () => {
+    mock = await startMockOllama({
+      script: [{ toolCalls: [call('find_text', { text: 'walking boots' })] }, { toolCalls: [call('finish', { summary: 'ok' })] }],
+    });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/' });
+
+    await runAgent(
+      {
+        task: 'look for boots',
+        tabId: 1,
+        settings: settings({ ollamaUrl: mock.url }),
+        capabilities: CAPABLE,
+        signal: new AbortController().signal,
+      },
+      { onStep: () => {}, requestConfirmation: async () => true },
+    );
+
+    const found = present(mock.requests[1]?.messages.at(-1), 'the find_text result');
+    assert.match(found.content, /Found 1 match/);
+    assert.match(found.content, /Interactive elements:/, 'a fresh observation comes with it');
+  });
+
+  test('asks before Enter sends what was typed, when risky actions are gated', async () => {
+    mock = await startMockOllama({
+      script: [
+        { toolCalls: [call('type_text', { ref: 1, text: 'See you at six' })] },
+        { toolCalls: [call('press_key', { key: 'enter' })] },
+        { toolCalls: [call('finish', { summary: 'left it for you' })] },
+      ],
+    });
+    chrome = installFakeChrome({
+      pages: {
+        'https://chat.test/': `<html><head><title>Chat</title></head><body><main>
+          <p>${'Earlier messages in the thread. '.repeat(10)}</p>
+          <label for="m">Message</label><input id="m" type="text" />
+        </main></body></html>`,
+      },
+      startUrl: 'https://chat.test/',
+    });
+
+    const asked: string[] = [];
+    await runAgent(
+      {
+        task: 'reply see you at six',
+        tabId: 1,
+        settings: settings({ ollamaUrl: mock.url, askBeforeRiskyActions: true }),
+        capabilities: CAPABLE,
+        signal: new AbortController().signal,
+      },
+      {
+        onStep: () => {},
+        requestConfirmation: async (reason) => {
+          asked.push(reason);
+          return false;
+        },
+      },
+    );
+
+    assert.deepEqual(asked, ['Submitting "Message" sends it to the site.'], 'Enter is gated like a submit');
+    const result = present(mock.requests[2]?.messages.at(-1), 'the press_key result');
+    assert.match(result.content, /the user declined/);
+  });
+
   test('stops promptly when the user hits stop', async () => {
     mock = await startMockOllama({
       script: Array.from({ length: 5 }, () => ({ toolCalls: [call('scroll', { direction: 'down' })] })),

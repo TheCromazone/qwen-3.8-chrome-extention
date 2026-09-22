@@ -46,6 +46,7 @@ const ACTION_OF: Record<string, JournalStep['action']> = {
   type_text: 'type',
   press_key: 'type',
   navigate: 'navigate',
+  go_back: 'navigate',
   open_tab: 'navigate',
   switch_tab: 'navigate',
   scroll: 'scroll',

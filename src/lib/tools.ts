@@ -20,21 +20,23 @@ export function agentTools(canSee: boolean): ToolSchema[] {
       value: { type: 'string', description: 'The option label or value to select.' },
     }, ['ref', 'value']),
 
-    tool('scroll', 'Scroll the page to bring more content into view.', {
+    tool('scroll', 'Scroll the page to bring more of it into view. The page text you are shown follows the scroll position.', {
       direction: { type: 'string', description: 'Which way to scroll.', enum: ['up', 'down', 'top', 'bottom'] },
     }, ['direction']),
 
-    tool('press_key', 'Press a single key, such as Enter, Escape, Tab or ArrowDown.', {
-      key: { type: 'string', description: 'The key name.' },
+    tool('press_key', 'Press a key on whatever has focus: Enter, Escape, Tab, Space, Backspace, or an arrow key such as ArrowDown to move through a list of suggestions.', {
+      key: { type: 'string', description: 'The key name, e.g. Enter or ArrowDown.' },
     }, ['key']),
 
-    tool('find_text', 'Search the current page for text. Use this to confirm what is on the page before acting.', {
+    tool('find_text', 'Search the page for text and scroll the first match into view. Use it to jump to a section, or to confirm something is on the page.', {
       text: { type: 'string', description: 'The text to look for.' },
     }, ['text']),
 
     tool('navigate', 'Go to a URL in the current tab.', {
       url: { type: 'string', description: 'The full URL, including https://.' },
     }, ['url']),
+
+    tool('go_back', 'Go back to the previous page in this tab, like the browser Back button.', {}),
 
     tool('open_tab', 'Open a URL in a new tab and switch to it.', {
       url: { type: 'string', description: 'The full URL, including https://.' },

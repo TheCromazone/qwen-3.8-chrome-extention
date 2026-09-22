@@ -3,7 +3,7 @@
  * selectors or coordinates it has to invent — it picks a `ref` from this list,
  * and the content script resolves the ref back to a live node.
  */
-import { isVisible } from './extract.ts';
+import { isVisible, renderedParent, renderedText } from './extract.ts';
 import type { InteractiveElement } from '../lib/types.ts';
 
 const INTERACTIVE_SELECTOR = [
@@ -44,32 +44,58 @@ export function clearRegistry(): void {
   registry.clear();
 }
 
-export function indexInteractiveElements(doc: Document, limit = 150): InteractiveElement[] {
+/** Matching elements in document order, including those inside open shadow roots. */
+function collectCandidates(root: Document | ShadowRoot, out: Element[]): Element[] {
+  for (const el of root.querySelectorAll('*')) {
+    if (el.matches(INTERACTIVE_SELECTOR)) out.push(el);
+    if (el.shadowRoot) collectCandidates(el.shadowRoot, out);
+  }
+  return out;
+}
+
+/**
+ * Numbers the page's controls for the model. A long page has more than `limit`
+ * of them, and the first `limit` in DOM order are mostly header and menu, so
+ * the ones nearest the viewport are chosen instead and listed in page order.
+ * `stats.truncated` reports that some were left out.
+ */
+export function indexInteractiveElements(doc: Document, limit = 150, stats?: { truncated: boolean }): InteractiveElement[] {
   clearRegistry();
   nextRef = 1;
 
-  const out: InteractiveElement[] = [];
-  const seen = new Set<Element>();
+  const view = doc.defaultView;
+  const viewportHeight = view?.innerHeight ?? 0;
+  const viewportWidth = view?.innerWidth ?? 0;
+  const empty = { top: 0, left: 0, bottom: 0, width: 0, height: 0 };
 
-  for (const el of doc.querySelectorAll(INTERACTIVE_SELECTOR)) {
-    if (out.length >= limit) break;
-    if (seen.has(el)) continue;
-    seen.add(el);
+  const candidates = collectCandidates(doc, []).map((el, order) => {
+    const rect = el.getBoundingClientRect?.() ?? empty;
+    const distance = rect.bottom < 0 ? -rect.bottom : rect.top > viewportHeight ? rect.top - viewportHeight : 0;
+    return { el, rect, order, distance };
+  });
+  // Nearest first; the expensive visibility and naming checks then run only
+  // until the list is full. Without layout every distance is 0: page order.
+  candidates.sort((a, b) => a.distance - b.distance || a.order - b.order);
+
+  const chosen: Array<(typeof candidates)[number] & { name: string }> = [];
+  for (const candidate of candidates) {
+    if (chosen.length >= limit) {
+      if (stats) stats.truncated = true;
+      break;
+    }
+    const { el, rect } = candidate;
     if (!isVisible(el) || !isVisibleChain(el)) continue;
-
     const name = accessibleName(el);
-    const rect = el.getBoundingClientRect?.() ?? { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0 };
     // Unlabelled zero-size controls are noise the model cannot use.
     if (!name && rect.width * rect.height === 0) continue;
+    chosen.push({ ...candidate, name });
+  }
+  chosen.sort((a, b) => a.order - b.order);
 
+  return chosen.map(({ el, rect, name }) => {
     const ref = nextRef++;
     registry.set(ref, el);
-
-    const view = doc.defaultView;
-    const viewportHeight = view?.innerHeight ?? 0;
-    const viewportWidth = view?.innerWidth ?? 0;
-
-    out.push({
+    return {
       ref,
       tag: el.tagName.toLowerCase(),
       role: inferRole(el),
@@ -81,29 +107,31 @@ export function indexInteractiveElements(doc: Document, limit = 150): Interactiv
       inViewport:
         rect.top < viewportHeight && rect.top + rect.height > 0 && rect.left < viewportWidth && rect.left + rect.width > 0,
       disabled: isDisabled(el),
-    });
-  }
-
-  return out;
+    };
+  });
 }
 
 function isVisibleChain(el: Element): boolean {
-  let node: Element | null = el.parentElement;
+  let node = renderedParent(el);
   let depth = 0;
   while (node && depth++ < 40) {
     if (!isVisible(node)) return false;
-    node = node.parentElement;
+    node = renderedParent(node);
   }
   return true;
 }
 
 /** Approximates the accessible-name computation: enough of it to address a control. */
 export function accessibleName(el: Element): string {
+  // IDs and labels resolve within the element's own tree: a shadow root has its own.
+  const root = el.getRootNode() as Document | ShadowRoot;
+  const byId = (id: string) => root.getElementById?.(id) ?? el.ownerDocument.getElementById(id);
+
   const labelledBy = el.getAttribute('aria-labelledby');
   if (labelledBy) {
     const text = labelledBy
       .split(/\s+/)
-      .map((id) => el.ownerDocument.getElementById(id)?.textContent ?? '')
+      .map((id) => byId(id)?.textContent ?? '')
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim();
@@ -115,7 +143,7 @@ export function accessibleName(el: Element): string {
 
   const id = el.getAttribute('id');
   if (id) {
-    const label = el.ownerDocument.querySelector(`label[for="${cssEscape(id)}"]`);
+    const label = root.querySelector(`label[for="${cssEscape(id)}"]`);
     const text = label?.textContent?.replace(/\s+/g, ' ').trim();
     if (text) return text;
   }
@@ -126,7 +154,8 @@ export function accessibleName(el: Element): string {
     if (text) return text;
   }
 
-  const own = el.textContent?.replace(/\s+/g, ' ').trim();
+  // Rendered text, so a web component's label in its shadow tree or a slot counts.
+  const own = renderedText(el);
   if (own) return own;
 
   for (const attr of ['placeholder', 'title', 'alt', 'name', 'value']) {
@@ -173,7 +202,7 @@ export function isSensitiveField(el: Element): boolean {
   return SENSITIVE_AUTOCOMPLETE.has(autocomplete);
 }
 
-function inferRole(el: Element): string {
+export function inferRole(el: Element): string {
   const explicit = el.getAttribute('role');
   if (explicit) return explicit;
   const tag = el.tagName.toLowerCase();

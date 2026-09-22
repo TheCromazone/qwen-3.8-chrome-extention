@@ -4,6 +4,7 @@
  * sequence a real user would produce so framework-bound inputs update.
  */
 import { isSensitiveField, resolveRef } from './elements.ts';
+import { NON_TEXT_TAGS, renderedChildren, renderedParent } from './extract.ts';
 
 export interface ActionResult {
   ok: boolean;
@@ -127,23 +128,62 @@ export function selectOption(ref: number, value: string): ActionResult {
   return { ok: true, detail: `Selected "${match.textContent?.trim()}" in [${ref}].` };
 }
 
+function windowScrolls(): boolean {
+  return (document.scrollingElement ?? document.documentElement).scrollHeight > window.innerHeight + 1;
+}
+
+/**
+ * The scrolling pane under the middle of the viewport, for pages whose window
+ * never scrolls: app shells like Gmail and Slack scroll an inner element, and
+ * window.scrollBy does nothing there. This is what a mouse wheel would move.
+ */
+function paneAtCenter(): Element | null {
+  const x = window.innerWidth / 2;
+  const y = window.innerHeight / 2;
+  let el = document.elementFromPoint?.(x, y) ?? null;
+  while (el?.shadowRoot) {
+    const inner = el.shadowRoot.elementFromPoint?.(x, y) ?? null;
+    if (!inner || inner === el) break;
+    el = inner;
+  }
+  for (let node = el; node && node !== document.body && node !== document.documentElement; node = renderedParent(node)) {
+    const overflow = getComputedStyle(node).overflowY;
+    if (/auto|scroll|overlay/.test(overflow) && node.scrollHeight > node.clientHeight + 1) return node;
+  }
+  return null;
+}
+
 export function scrollPage(direction: 'up' | 'down' | 'top' | 'bottom', amount?: number): ActionResult {
-  const step = amount ?? Math.round(window.innerHeight * 0.85);
+  const pane = windowScrolls() ? null : paneAtCenter();
+  const target: Window | Element = pane ?? window;
+  const height = pane ? pane.clientHeight : window.innerHeight;
+  const full = pane ? pane.scrollHeight : (document.scrollingElement ?? document.documentElement).scrollHeight;
+  const position = () => (pane ? pane.scrollTop : window.scrollY);
+  const before = position();
+  const step = amount ?? Math.round(height * 0.85);
+  const instant = 'instant' as ScrollBehavior;
   switch (direction) {
     case 'down':
-      window.scrollBy({ top: step, behavior: 'instant' as ScrollBehavior });
+      target.scrollBy({ top: step, behavior: instant });
       break;
     case 'up':
-      window.scrollBy({ top: -step, behavior: 'instant' as ScrollBehavior });
+      target.scrollBy({ top: -step, behavior: instant });
       break;
     case 'top':
-      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      target.scrollTo({ top: 0, behavior: instant });
       break;
     case 'bottom':
-      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' as ScrollBehavior });
+      target.scrollTo({ top: full, behavior: instant });
       break;
   }
-  return { ok: true, detail: `Scrolled ${direction}.` };
+  // Say so when nothing moved, rather than letting the model scroll on three
+  // more times to learn it. A parsed document has no layout and cannot tell.
+  if (position() === before && document.documentElement.getBoundingClientRect().height > 0) {
+    if (full <= height + 1) return fail('The whole page is already on screen; there is nothing to scroll.');
+    const edge = direction === 'up' || direction === 'top' ? 'top' : 'bottom';
+    return fail(`Already at the ${edge} of the ${pane ? 'scrolling pane' : 'page'}; scrolling ${direction} changes nothing.`);
+  }
+  return { ok: true, detail: `Scrolled ${direction}${pane ? " in the page's scrolling pane" : ''}.` };
 }
 
 export function pressKey(key: string): ActionResult {
@@ -155,32 +195,49 @@ export function pressKey(key: string): ActionResult {
 }
 
 function keyToCode(key: string): string {
+  if (key === ' ') return 'Space';
   if (key.length === 1 && /[a-z]/i.test(key)) return `Key${key.toUpperCase()}`;
   if (key.length === 1 && /[0-9]/.test(key)) return `Digit${key}`;
   return key;
 }
 
-/** Finds visible text on the page, so the agent can confirm what it is looking at. */
+/**
+ * Finds text on the page, including inside web components, and scrolls the
+ * first match into view the way Ctrl+F does, so the next observation shows it
+ * and what is around it.
+ */
 export function findText(query: string, limit = 5): ActionResult {
   const needle = query.toLowerCase().trim();
   if (!needle) return fail('Empty search text.');
 
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const hits: string[] = [];
-  while (walker.nextNode() && hits.length < limit) {
-    const raw = walker.currentNode.textContent ?? '';
-    if (!raw.toLowerCase().includes(needle)) continue;
-    const context = raw.replace(/\s+/g, ' ').trim();
-    if (context) hits.push(context.slice(0, 300));
-  }
+  let first: Element | null = null;
+  const walk = (node: Node): void => {
+    if (hits.length >= limit) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const raw = node.textContent ?? '';
+      if (!raw.toLowerCase().includes(needle)) return;
+      const context = raw.replace(/\s+/g, ' ').trim();
+      if (!context) return;
+      hits.push(context.slice(0, 300));
+      first ??= node.parentElement;
+      return;
+    }
+    if (node.nodeType === Node.ELEMENT_NODE && NON_TEXT_TAGS.has((node as Element).tagName)) return;
+    for (const child of renderedChildren(node)) walk(child);
+  };
+  if (document.body) walk(document.body);
 
-  return hits.length
-    ? { ok: true, detail: `Found ${hits.length} match(es):\n${hits.map((h) => `- ${h}`).join('\n')}` }
-    : { ok: false, detail: `"${query}" does not appear in the visible page text.` };
+  if (!hits.length) return { ok: false, detail: `"${query}" does not appear in the visible page text.` };
+  if (first) scrollIntoView(first);
+  return { ok: true, detail: `Found ${hits.length} match(es), scrolled to the first:\n${hits.map((h) => `- ${h}`).join('\n')}` };
 }
 
 export function scrollProgress(): number {
-  const scrollable = document.documentElement.scrollHeight - window.innerHeight;
+  const pane = windowScrolls() ? null : paneAtCenter();
+  const scrollable = pane
+    ? pane.scrollHeight - pane.clientHeight
+    : document.documentElement.scrollHeight - window.innerHeight;
   if (scrollable <= 0) return 1;
-  return Math.min(1, Math.max(0, window.scrollY / scrollable));
+  return Math.min(1, Math.max(0, (pane ? pane.scrollTop : window.scrollY) / scrollable));
 }

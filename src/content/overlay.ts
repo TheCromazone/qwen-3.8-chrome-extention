@@ -49,7 +49,7 @@ interface Parts {
 let parts: Parts | null = null;
 
 /** The tab-strip marker: the title gets a sparkle while the agent works here. */
-const TITLE_MARK = '✦ ';
+export const TITLE_MARK = '✦ ';
 let markedTitle: string | null = null;
 
 function markTitle(): void {
