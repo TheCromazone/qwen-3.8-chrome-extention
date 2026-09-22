@@ -11,7 +11,8 @@
  * fields are never filled; and consequential same-site actions wait for the
  * user, with silence counting as no.
  */
-import { OllamaClient, collectStream, parseToolCallFromText, splitInlineThinking } from './ollama.ts';
+import { OllamaClient, OllamaError, collectStream, parseToolCallFromText, splitInlineThinking } from './ollama.ts';
+import { compactMessages } from './context.ts';
 import { agentSystemPrompt, jsonToolInstructions } from './prompts.ts';
 import { FINISH_TOOL, actionSchema, agentTools, argBool, argInt, argString, coerceArgs, describeTools } from './tools.ts';
 import {
@@ -153,10 +154,13 @@ async function runLoop(
     ? agentSystemPrompt(capabilities, settings.maxSteps)
     : `${agentSystemPrompt(capabilities, settings.maxSteps)}\n\n${jsonToolInstructions(describeTools(tools))}`;
 
-  const messages: ChatMessage[] = [
+  let messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt },
     { role: 'user', content: `Task: ${task}\n\n${siteLine}` },
   ];
+  // What the conversation may occupy before a step: the rest of the window is
+  // for the tool schema, the model's reply and the estimate being rough.
+  const contextBudget = Math.floor(settings.numCtx * 0.75);
 
   const ctx: ExecuteContext = {
     tabId,
@@ -230,23 +234,33 @@ async function runLoop(
     }
     iteration += 1;
 
-    const stream = client.chat(
-      {
-        model: settings.model,
-        messages,
-        // Native tool calling when the model has it; a constraining grammar when
-        // it does not, so an invalid action cannot be decoded in the first place.
-        ...(canCallTools ? { tools } : { format: actionSchema(tools) }),
-        ...(canThink ? { think: settings.reasoningEffort } : {}),
-        keep_alive: settings.keepAlive,
-        options: { temperature: settings.temperature, num_ctx: settings.numCtx },
-      },
-      signal,
-    );
+    messages = compactMessages(messages, contextBudget);
+    const request = () =>
+      client.chat(
+        {
+          model: settings.model,
+          messages,
+          // Native tool calling when the model has it; a constraining grammar when
+          // it does not, so an invalid action cannot be decoded in the first place.
+          ...(canCallTools ? { tools } : { format: actionSchema(tools) }),
+          ...(canThink ? { think: settings.reasoningEffort } : {}),
+          keep_alive: settings.keepAlive,
+          options: { temperature: settings.temperature, num_ctx: settings.numCtx },
+        },
+        signal,
+      );
 
     let collected;
     try {
-      collected = await collectStream(stream, callbacks.onToken);
+      try {
+        collected = await collectStream(request(), callbacks.onToken);
+      } catch (error) {
+        if (!isContextOverflow(error)) throw error;
+        // The estimate undershot the real tokenizer; trim hard and go once more.
+        messages = compactMessages(messages, Math.floor(contextBudget / 2), 1);
+        emit({ kind: 'message', text: "Trimmed earlier observations to fit the model's context window." });
+        collected = await collectStream(request(), callbacks.onToken);
+      }
     } catch (error) {
       if (signal.aborted) return finish('Stopped by the user.', false, true);
       emit({ kind: 'error', text: errorText(error) });
@@ -701,6 +715,11 @@ function describeCall(name: string, args: Record<string, unknown>): string {
     .map(([key, value]) => `${key}=${typeof value === 'string' ? JSON.stringify(value.slice(0, 60)) : String(value)}`)
     .join(', ');
   return rendered ? `${name}(${rendered})` : `${name}()`;
+}
+
+/** Ollama's refusal when the prompt outgrew num_ctx; the one error worth retrying after a trim. */
+function isContextOverflow(error: unknown): boolean {
+  return error instanceof OllamaError && /exceed_context_size|context size/i.test(error.message);
 }
 
 /** Lets the cursor's transition play before the click lands on its target. */
