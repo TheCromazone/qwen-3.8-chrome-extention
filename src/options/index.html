@@ -87,8 +87,18 @@
         </label>
         <p class="hint">
           Strongly recommended. An unanswered prompt is declined after a minute. Separately, and
-          not switchable, a task is fenced to the site it started on plus any site you name in the
-          task, and the agent never types into password or payment fields.
+          not switchable, a destination the page suggested is refused, and the agent never types
+          into password or payment fields.
+        </p>
+
+        <label class="checkbox">
+          <input id="bypassPermissions" type="checkbox" />
+          Bypass permissions: never ask during a task
+        </label>
+        <p class="hint">
+          No plan card, no "open this site?" card, no "allow this?" card: the task starts at once and
+          the agent opens sites and clicks through purchases and sends on its own. The panel shows a
+          chip while this is on. The refusals above still apply.
         </p>
       </section>
 

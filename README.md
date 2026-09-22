@@ -160,6 +160,12 @@ And one that asks: clicking something that reads as a purchase, a send, a
 delete, or a confirmation, or submitting a form that is not a search, waits for
 you — with silence counting as no after a minute.
 
+**Bypass permissions**, in settings, turns off every ask: the plan card, the
+site card and the action card. The agent starts at once, opens the sites it
+chooses, and clicks through purchases and sends on its own. The panel shows a
+"Bypass permissions on" chip the whole time. The three refusals above are not
+asks and stay in force.
+
 Those checks live in the extension, not in the prompt. A local Qwen has none of
 the prompt-injection training the hosted assistants have, and every page it reads
 is content someone else wrote — so page text and transcripts are wrapped in

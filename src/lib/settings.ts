@@ -48,6 +48,7 @@ export function coerceSettings(input: unknown): Settings {
       typeof raw.confirmRiskyActions === 'boolean'
         ? raw.confirmRiskyActions
         : DEFAULT_SETTINGS.confirmRiskyActions,
+    bypassPermissions: raw.bypassPermissions === true,
   };
 }
 

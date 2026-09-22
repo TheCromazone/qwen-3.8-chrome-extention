@@ -208,6 +208,12 @@ export interface Settings {
   useThinking: boolean;
   /** Pause for confirmation before consequential actions. See lib/safety.ts. */
   confirmRiskyActions: boolean;
+  /**
+   * Never ask: no plan card, no site card, no action card. The refusals that
+   * are not asks (page-suggested destinations, password and payment fields,
+   * browser-internal pages) still apply.
+   */
+  bypassPermissions: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -222,4 +228,5 @@ export const DEFAULT_SETTINGS: Settings = {
   useScreenshots: true,
   useThinking: false,
   confirmRiskyActions: true,
+  bypassPermissions: false,
 };

@@ -21,6 +21,7 @@ const fields = {
   useScreenshots: el<HTMLInputElement>('useScreenshots'),
   useThinking: el<HTMLInputElement>('useThinking'),
   confirmRiskyActions: el<HTMLInputElement>('confirmRiskyActions'),
+  bypassPermissions: el<HTMLInputElement>('bypassPermissions'),
 };
 
 const modelOptions = el<HTMLDataListElement>('model-options');
@@ -40,6 +41,7 @@ function render(settings: Settings): void {
   fields.useScreenshots.checked = settings.useScreenshots;
   fields.useThinking.checked = settings.useThinking;
   fields.confirmRiskyActions.checked = settings.confirmRiskyActions;
+  fields.bypassPermissions.checked = settings.bypassPermissions;
 }
 
 function collect(): Settings {
@@ -55,6 +57,7 @@ function collect(): Settings {
     useScreenshots: fields.useScreenshots.checked,
     useThinking: fields.useThinking.checked,
     confirmRiskyActions: fields.confirmRiskyActions.checked,
+    bypassPermissions: fields.bypassPermissions.checked,
   });
 }
 

@@ -132,6 +132,9 @@ describe('detectInjectionAttempt', () => {
 describe('coerceSettings', () => {
   test('fills in defaults for anything missing', () => {
     assert.deepEqual(coerceSettings(undefined), DEFAULT_SETTINGS);
+    assert.equal(DEFAULT_SETTINGS.bypassPermissions, false, 'bypass is opt-in');
+    assert.equal(coerceSettings({ bypassPermissions: true }).bypassPermissions, true);
+    assert.equal(coerceSettings({ bypassPermissions: 'yes' }).bypassPermissions, false, 'only a real true switches it on');
   });
 
   test('clamps numbers into a usable range', () => {

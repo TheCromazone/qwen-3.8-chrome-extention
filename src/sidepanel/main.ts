@@ -50,6 +50,7 @@ const ui = {
   pausedStop: el<HTMLButtonElement>('paused-stop'),
   sharing: el<HTMLDivElement>('sharing'),
   sharingText: el<HTMLSpanElement>('sharing-text'),
+  bypassNote: el<HTMLSpanElement>('bypass-note'),
 };
 
 let settings: Settings = await loadSettings();
@@ -61,8 +62,14 @@ const history: Array<{ role: 'user' | 'assistant'; content: string }> = [];
 onSettingsChanged((next) => {
   settings = next;
   capabilities = null;
+  refreshBypassNote();
   void probeCapabilities();
 });
+
+/** Bypass is loud on purpose: a run that never asks should never be a surprise. */
+function refreshBypassNote(): void {
+  ui.bypassNote.hidden = !settings.bypassPermissions;
+}
 
 /* ---------------------------------------------------------------- rendering */
 
@@ -352,6 +359,10 @@ let pending: PendingConfirmation | null = null;
 let confirmSeq = 0;
 
 function requestConfirmation(description: string, kind: ConfirmationKind = 'action'): Promise<boolean> {
+  if (settings.bypassPermissions) {
+    note(`Allowed without asking (bypass): ${description}.`);
+    return Promise.resolve(true);
+  }
   const isSite = kind === 'site';
   const host = description.replace(/^open /, '');
   const seconds = Math.round(CONFIRM_TIMEOUT_MS / 1000);
@@ -533,6 +544,9 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
   const tab = await activeTab();
   startRunView(task);
   postStatus('running');
+  // Bypass skips the plan card too: a plan nobody is asked to start is just delay.
+  const showPlan = opts.plan ?? !settings.bypassPermissions;
+  if (!showPlan) badge('Task started', 'started');
   try {
     const result = await runAgent(
       {
@@ -542,7 +556,7 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
         capabilities,
         signal: controller!.signal,
         allowOrigins: opts.allowOrigins,
-        plan: opts.plan ?? true,
+        plan: showPlan,
         inputMode: 'debugger',
       },
       {
@@ -694,6 +708,7 @@ void installTestBridge({
 
 selectMode('ask');
 await restoreLastRun();
+refreshBypassNote();
 void probeCapabilities();
 void refreshSharing();
 ui.input.focus();
