@@ -399,6 +399,46 @@ describe('runAgent', () => {
     assert.match(result.content, /the user declined/);
   });
 
+  test('a follow-up task sees the conversation before it, and a site named there widens nothing', async () => {
+    mock = await startMockOllama({
+      script: [
+        { toolCalls: [call('navigate', { url: 'https://other.test/checkout' })] },
+        { toolCalls: [call('finish', { summary: 'needs another site', succeeded: false })] },
+      ],
+    });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/boots' });
+
+    const asked: string[] = [];
+    await runAgent(
+      {
+        task: 'buy it',
+        tabId: 1,
+        settings: settings({ ollamaUrl: mock.url }),
+        capabilities: CAPABLE,
+        signal: new AbortController().signal,
+        history: [
+          { role: 'user', content: 'find the cheapest walking boot, maybe on other.test too' },
+          { role: 'assistant', content: 'The Fell Runner at 89 pounds.' },
+        ],
+      },
+      {
+        onStep: () => {},
+        requestConfirmation: async (reason, kind) => {
+          asked.push(`${kind}: ${reason}`);
+          return false;
+        },
+      },
+    );
+
+    const taskMessage = present(mock.requests[0]?.messages[1], 'the task message').content;
+    assert.match(taskMessage, /Earlier in this conversation, for context only/);
+    assert.match(taskMessage, /You: The Fell Runner at 89 pounds\./);
+    assert.match(taskMessage, /Task: buy it/);
+    assert.match(taskMessage, /Sites this task may use: shop\.test\./, 'only the start page and the task set the scope');
+    assert.deepEqual(asked, ['site: open other.test'], 'a site from the history is put to the user, not assumed');
+    assert.equal(chrome.tabs[0]?.url, 'https://shop.test/boots');
+  });
+
   test('stops promptly when the user hits stop', async () => {
     mock = await startMockOllama({
       script: Array.from({ length: 5 }, () => ({ toolCalls: [call('scroll', { direction: 'down' })] })),
@@ -505,5 +545,30 @@ describe('askAboutPage', () => {
     assert.ok(contents.includes('Who makes them?'));
     assert.ok(contents.includes('The page does not say.'));
     assert.equal(contents.at(-1), 'And when?');
+  });
+
+  test('drops the oldest exchanges when a long chat would not fit beside the page', async () => {
+    mock = await startMockOllama({ script: [{ content: 'ok' }] });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/boots' });
+
+    const history = Array.from({ length: 20 }, (_, i) => [
+      { role: 'user' as const, content: `Question ${i}: ${'padding '.repeat(250)}` },
+      { role: 'assistant' as const, content: `Answer ${i}.` },
+    ]).flat();
+    await askAboutPage({
+      question: 'And now?',
+      tabId: 1,
+      settings: settings({ ollamaUrl: mock.url, numCtx: 4096 }),
+      capabilities: CAPABLE,
+      history,
+      signal: new AbortController().signal,
+    });
+
+    const contents = mock.requests[0]?.messages.map((m) => m.content) ?? [];
+    assert.ok(contents.some((c) => c === 'Answer 19.'), 'the latest exchange is kept');
+    assert.ok(!contents.some((c) => c.startsWith('Question 0:')), 'the oldest is dropped');
+    assert.match(present(contents[1], 'the page message'), /Fell Runner/, 'the page itself is never dropped');
+    assert.equal(contents.at(-1), 'And now?');
+    assert.ok(contents.length < 40, `expected a trimmed conversation, got ${contents.length} messages`);
   });
 });

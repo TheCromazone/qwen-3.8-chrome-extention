@@ -45,7 +45,14 @@ export function guessMode(text: string): RunMode | null {
 
 const ROUTER_PROMPT = `You route messages for a browser assistant. Reply with JSON only.
 "ask": the user wants an answer, summary, draft or explanation based on the page they are looking at. Nothing on the page needs to be clicked or typed.
-"agent": the user wants something done in the browser: open a site, click, type into a form, search, buy, send, or carry out a multi-step task.`;
+"agent": the user wants something done in the browser: open a site, click, type into a form, search, buy, send, or carry out a multi-step task.
+A follow-up that refers back to the previous message ("do the same for the 12th", "now the other one") is handled the way that message was.`;
+
+/** The message before this one and how it was handled, for follow-ups that only make sense after it. */
+export interface PreviousTurn {
+  text: string;
+  mode: RunMode;
+}
 
 const ROUTE_SCHEMA = {
   type: 'object',
@@ -58,16 +65,20 @@ export async function decideMode(
   settings: Settings,
   capabilities: ModelCapabilities | null,
   signal?: AbortSignal,
+  previous?: PreviousTurn,
 ): Promise<RunMode> {
   const guess = guessMode(text);
   if (guess) return guess;
+  const before = previous
+    ? `Previous message, handled as ${previous.mode === 'agent' ? 'a task ("agent")' : 'a question ("ask")'}: ${previous.text.slice(0, 300)}\n\n`
+    : '';
   try {
     const stream = new OllamaClient(settings.ollamaUrl).chat(
       {
         model: settings.model,
         messages: [
           { role: 'system', content: ROUTER_PROMPT },
-          { role: 'user', content: text },
+          { role: 'user', content: `${before}Message to route: ${text}` },
         ],
         format: ROUTE_SCHEMA,
         ...(capabilities?.thinking ? { think: false } : {}),

@@ -27,6 +27,7 @@ export type ContentCommand =
   | { command: 'act'; action: PageAction }
   | { command: 'locate'; ref: number; focus?: boolean }
   | { command: 'focused' }
+  | { command: 'seek'; seconds: number }
   | { command: 'overlay'; op: OverlayOp };
 
 /** The element a key press would land on, so Enter and Space can be gated like a submit or a click. */
@@ -98,6 +99,14 @@ export async function handleCommand(message: ContentCommand): Promise<unknown> {
       return locate(message.ref, message.focus ?? false);
     case 'focused':
       return focused();
+    case 'seek': {
+      // A cited [m:ss] in an answer plays the video from there.
+      const video = document.querySelector('video');
+      if (!video) return { ok: false };
+      video.currentTime = Math.max(0, message.seconds);
+      void video.play?.()?.catch(() => undefined);
+      return { ok: true };
+    }
     case 'overlay':
       applyOverlay(message.op);
       return { ok: true };

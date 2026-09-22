@@ -11,14 +11,16 @@
  * above the composer names that tab and jumps to it.
  */
 import { CONFIRM_TIMEOUT_MS, runAgent, type AgentResult } from '../lib/agent.ts';
-import { askAboutPage } from '../lib/ask.ts';
+import { askAboutPage, type AskResult } from '../lib/ask.ts';
 import { humanizeStep } from '../lib/humanize.ts';
 import { OllamaClient, OllamaError } from '../lib/ollama.ts';
 import { decideMode } from '../lib/route.ts';
 import { loadSettings, onSettingsChanged } from '../lib/settings.ts';
-import { activeTab, overlay } from '../lib/tab-driver.ts';
+import { activeTab, overlay, seekVideo } from '../lib/tab-driver.ts';
 import type { AgentStep, ConfirmationKind, ModelCapabilities, RunMode, Settings } from '../lib/types.ts';
+import { isYouTubeWatchPage } from '../content/youtube.ts';
 import { installTestBridge, journalEntryFor, toJournal, type Confirmation } from './bridge.ts';
+import { renderMarkdown, type MarkdownOptions } from './markdown.ts';
 
 const el = <T extends HTMLElement>(id: string): T => {
   const node = document.getElementById(id);
@@ -28,6 +30,8 @@ const el = <T extends HTMLElement>(id: string): T => {
 
 const ui = {
   settings: el<HTMLButtonElement>('open-settings'),
+  newChat: el<HTMLButtonElement>('new-chat'),
+  empty: el<HTMLDivElement>('empty'),
   status: el<HTMLParagraphElement>('status'),
   error: el<HTMLDivElement>('error'),
   errorText: el<HTMLParagraphElement>('error-text'),
@@ -119,10 +123,73 @@ function hideError(): void {
 function addMessage(role: 'user' | 'assistant' | 'error', text = ''): HTMLDivElement {
   const node = document.createElement('div');
   node.className = `msg ${role}`;
-  node.textContent = text;
+  if (role === 'assistant') {
+    node.classList.add('md');
+    renderMarkdown(node, text);
+  } else {
+    node.textContent = text;
+  }
   ui.transcript.append(node);
   scrollToEnd();
   return node;
+}
+
+/** A finished answer, with a Copy button under it. */
+function finishAnswer(node: HTMLElement, text: string, options: MarkdownOptions = {}): void {
+  renderMarkdown(node, text, options);
+  const bar = document.createElement('div');
+  bar.className = 'msg-actions';
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'text-button';
+  copy.textContent = 'Copy';
+  copy.addEventListener('click', () => {
+    navigator.clipboard.writeText(text).then(
+      () => {
+        copy.textContent = 'Copied';
+        setTimeout(() => (copy.textContent = 'Copy'), 1500);
+      },
+      () => (copy.textContent = 'Could not copy'),
+    );
+  });
+  bar.append(copy);
+  node.after(bar);
+  scrollToEnd();
+}
+
+/**
+ * The model's reasoning, above the answer it leads to: "Thinking…" while it
+ * streams, "Thought for 4s" after. Open as it streams when the setting asks
+ * for it; either way the user can see the model is working before any answer.
+ */
+function thinkingBlock(answer: HTMLElement): { update: (text: string) => void; finish: () => void } {
+  let details: HTMLDetailsElement | null = null;
+  let summary: HTMLElement | null = null;
+  let body: HTMLDivElement | null = null;
+  // From the first reasoning token: reading the page and loading the model are not thinking.
+  let started = 0;
+  return {
+    update(text) {
+      if (!details) {
+        started = Date.now();
+        details = document.createElement('details');
+        details.className = 'thinking is-live';
+        details.open = settings.useThinking;
+        summary = document.createElement('summary');
+        summary.textContent = 'Thinking…';
+        body = document.createElement('div');
+        details.append(summary, body);
+        answer.before(details);
+      }
+      body!.textContent = text;
+      scrollToEnd();
+    },
+    finish() {
+      if (!details?.classList.contains('is-live')) return;
+      details.classList.remove('is-live');
+      summary!.textContent = `Thought for ${Math.max(1, Math.round((Date.now() - started) / 1000))}s`;
+    },
+  };
 }
 
 function addDivider(text: string): void {
@@ -159,6 +226,7 @@ function scrollToEnd(): void {
 
 function setRunning(running: boolean, agent = false): void {
   ui.send.disabled = running;
+  ui.newChat.disabled = running;
   ui.stop.hidden = !running;
   ui.takeover.hidden = !(running && agent);
   ui.input.disabled = running;
@@ -403,6 +471,8 @@ async function restoreLastRun(): Promise<void> {
   currentRun = stored;
   addDivider(`Earlier ${stored.mode === 'ask' ? 'question' : 'task'} · ${new Date(stored.at).toLocaleTimeString()}`);
   addMessage('user', stored.task);
+  // The model is told about the restored exchange too, so a follow-up to it makes sense.
+  if (stored.answer) history.push({ role: 'user', content: stored.task }, { role: 'assistant', content: stored.answer });
   if (stored.mode === 'agent') {
     startRunView(stored.task);
     for (const step of stored.steps) renderStep(step);
@@ -410,7 +480,7 @@ async function restoreLastRun(): Promise<void> {
     if (view) view.steps.open = false;
     view = null;
   }
-  if (stored.answer !== null) addMessage('assistant', stored.answer);
+  if (stored.answer) finishAnswer(addMessage('assistant'), stored.answer);
   addDivider('Now');
 }
 
@@ -623,19 +693,42 @@ interface RunOpts {
 async function runAsk(question: string): Promise<RunOutcome> {
   const tab = await activeTab();
   const answer = addMessage('assistant');
+  const thinking = thinkingBlock(answer);
+  // On a YouTube video a cited [m:ss] plays it from there.
+  const options: MarkdownOptions = isYouTubeWatchPage(tab.url ?? '')
+    ? { onSeek: (seconds) => void seekVideo(tab.id!, seconds).catch(() => undefined) }
+    : {};
   let streamed = '';
+  let thought = '';
+  let frame = 0;
+  // Markdown is re-rendered whole, so once per frame rather than per token.
+  const paint = () => {
+    frame = 0;
+    renderMarkdown(answer, streamed, options);
+    scrollToEnd();
+  };
 
-  const result = await askAboutPage(
-    { question, tabId: tab.id!, settings, capabilities, history: [...history], signal: controller!.signal },
-    (token, kind) => {
-      if (kind !== 'content') return;
-      streamed += token;
-      answer.textContent = streamed;
-      scrollToEnd();
-    },
-  );
+  let result: AskResult;
+  try {
+    result = await askAboutPage(
+      { question, tabId: tab.id!, settings, capabilities, history: [...history], signal: controller!.signal },
+      (token, kind) => {
+        if (kind === 'thinking') {
+          thought += token;
+          thinking.update(thought);
+          return;
+        }
+        thinking.finish();
+        streamed += token;
+        frame ||= requestAnimationFrame(paint);
+      },
+    );
+  } finally {
+    cancelAnimationFrame(frame);
+    thinking.finish();
+  }
 
-  answer.textContent = result.answer || streamed || '(no answer)';
+  finishAnswer(answer, result.answer || streamed || '(no answer)', options);
   history.push({ role: 'user', content: question }, { role: 'assistant', content: result.answer });
 
   const notes = [
@@ -668,6 +761,7 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
         allowOrigins: opts.allowOrigins,
         plan: showPlan,
         inputMode: 'debugger',
+        history: [...history],
       },
       {
         onStep: recordStep,
@@ -682,7 +776,10 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
       },
     );
 
-    addMessage(result.succeeded ? 'assistant' : 'error', result.summary);
+    if (result.succeeded) finishAnswer(addMessage('assistant'), result.summary);
+    else addMessage('error', result.summary);
+    // A task is part of the chat: "what did it cost?" or "book it" next refers to it.
+    history.push({ role: 'user', content: task }, { role: 'assistant', content: result.summary });
     const variant = result.stopped ? 'stopped' : result.succeeded ? 'done' : 'stopped';
     badge(result.stopped ? 'Task stopped' : result.succeeded ? 'Task done' : 'Task ended', variant);
     postStatus(result.stopped ? 'stopped' : 'done');
@@ -711,7 +808,7 @@ async function run(text: string, runMode: RunMode | 'auto', opts: RunOpts = {}):
   let mode: RunMode;
   try {
     if (!capabilities) await probeCapabilities();
-    mode = runMode === 'auto' ? await decideMode(text, settings, capabilities, controller.signal) : runMode;
+    mode = runMode === 'auto' ? await decideMode(text, settings, capabilities, controller.signal, lastRequest ?? undefined) : runMode;
   } catch (error) {
     controller = null;
     setRunning(false);
@@ -789,6 +886,46 @@ ui.errorReload.addEventListener('click', () => chrome.runtime.reload());
 
 ui.settings.addEventListener('click', () => chrome.runtime.openOptionsPage());
 
+/** Forgets the conversation: what the model is told next, what is on screen, and the stored last run. */
+function clearChat(): void {
+  history.length = 0;
+  currentRun = null;
+  lastRequest = null;
+  view = null;
+  ui.transcript.replaceChildren();
+  hideError();
+  ui.contextNote.textContent = '';
+  void chrome.storage.local.remove('lastRun').catch(() => undefined);
+}
+
+ui.newChat.addEventListener('click', () => {
+  if (controller) return;
+  clearChat();
+  ui.input.focus();
+});
+
+// The suggestions shown on an empty chat: some send at once, some start a sentence for the user to finish.
+ui.empty.addEventListener('click', (event) => {
+  const chip = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-prompt], button[data-fill]');
+  if (!chip || controller) return;
+  if (chip.dataset.prompt) {
+    run(chip.dataset.prompt, 'auto').catch(() => {
+      /* already shown in the error banner */
+    });
+    return;
+  }
+  ui.input.value = chip.dataset.fill ?? '';
+  ui.input.focus();
+  ui.input.setSelectionRange(ui.input.value.length, ui.input.value.length);
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && controller) {
+    event.preventDefault();
+    ui.stop.click();
+  }
+});
+
 /* -------------------------------------------------------------- test bridge */
 
 function pendingConfirmations(): Confirmation[] {
@@ -822,14 +959,7 @@ void installTestBridge({
     controller?.abort();
     answerPlan?.(false);
     answerPause?.('stop');
-    history.length = 0;
-    currentRun = null;
-    lastRequest = null;
-    view = null;
-    ui.transcript.replaceChildren();
-    hideError();
-    ui.contextNote.textContent = '';
-    void chrome.storage.local.remove('lastRun').catch(() => undefined);
+    clearChat();
   },
 });
 

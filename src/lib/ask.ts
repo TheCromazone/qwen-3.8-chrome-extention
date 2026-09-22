@@ -7,6 +7,7 @@
  * tabs is most of what people use a browser assistant for.
  */
 import { OllamaClient, collectStream, splitInlineThinking } from './ollama.ts';
+import { estimateTokens } from './context.ts';
 import { ASK_SYSTEM_PROMPT, renderPageContext } from './prompts.ts';
 import { isBlockedUrl, wrapUntrusted } from './safety.ts';
 import { resolvePageBudget } from './settings.ts';
@@ -79,15 +80,23 @@ export async function askAboutPage(
   if (tabList) blocks.push(`Open tabs in this window:\n${tabList}`);
 
   const client = new OllamaClient(settings.ollamaUrl);
-  const messages: ChatMessage[] = [
+  const turns = options.history.map((turn) => ({ role: turn.role, content: turn.content }));
+  const build = (): ChatMessage[] => [
     { role: 'system', content: ASK_SYSTEM_PROMPT },
-    // The pages are attached once, ahead of the conversation, so follow-up
-    // questions reuse the same snapshot instead of re-reading on every turn.
+    // The pages go ahead of the conversation, so while the page is unchanged
+    // the prompt prefix is too, and Ollama reuses its cache for a follow-up.
     { role: 'user', content: blocks.join('\n\n') },
     { role: 'assistant', content: 'I have read the page. What would you like to know about it?' },
-    ...options.history.map((turn) => ({ role: turn.role, content: turn.content })),
+    ...turns,
     { role: 'user', content: options.question },
   ];
+  // A long chat beside a long page would outgrow the window, and Ollama
+  // refuses the whole request; the oldest exchanges go first.
+  let messages = build();
+  while (turns.length && estimateTokens(messages) > settings.numCtx * 0.85) {
+    turns.splice(0, 2);
+    messages = build();
+  }
 
   const stream = client.chat(
     {

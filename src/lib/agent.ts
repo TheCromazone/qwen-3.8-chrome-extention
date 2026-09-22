@@ -69,6 +69,8 @@ export interface AgentRunOptions {
   inputMode?: 'debugger' | 'dom';
   /** Ask the model for a two-sentence plan first and show it before acting. */
   plan?: boolean;
+  /** Earlier turns of the chat, oldest first, so a follow-up like "book it" has something to refer to. */
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }
 
 export interface AgentResult {
@@ -156,7 +158,7 @@ async function runLoop(
 
   let messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt },
-    { role: 'user', content: `Task: ${task}\n\n${siteLine}` },
+    { role: 'user', content: `${earlierTurns(options.history ?? [])}Task: ${task}\n\n${siteLine}` },
   ];
   // What the conversation may occupy before a step: the rest of the window is
   // for the tool schema, the model's reply and the estimate being rough.
@@ -744,6 +746,19 @@ export function renderObservation(observation: Observation, label = 'Page now'):
     '',
     wrapUntrusted('page_text', observation.text),
   ].join('\n');
+}
+
+/**
+ * The last few turns of the chat, clipped, ahead of the task. Only the task
+ * sets the sites a run may use; a host named here widens nothing.
+ */
+function earlierTurns(history: Array<{ role: 'user' | 'assistant'; content: string }>): string {
+  const turns = history
+    .slice(-6)
+    .map((turn) => `${turn.role === 'user' ? 'User' : 'You'}: ${turn.content.length > 600 ? `${turn.content.slice(0, 599)}…` : turn.content}`);
+  return turns.length
+    ? `Earlier in this conversation, for context only (the task below is what to do now):\n${turns.join('\n')}\n\n`
+    : '';
 }
 
 function describeCall(name: string, args: Record<string, unknown>): string {

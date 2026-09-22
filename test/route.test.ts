@@ -56,6 +56,18 @@ describe('decideMode', () => {
     assert.equal(request.options?.num_ctx, DEFAULT_SETTINGS.numCtx, 'the router must not change the context size');
   });
 
+  test('tells the model how the previous message was handled, for follow-ups', async () => {
+    mock = await startMockOllama({ script: [{ content: '{"mode":"agent"}' }] });
+    const mode = await decideMode('the same for the 12th', { ...DEFAULT_SETTINGS, ollamaUrl: mock.url }, null, undefined, {
+      text: 'find the cheapest flight to vegas on the 8th',
+      mode: 'agent',
+    });
+    assert.equal(mode, 'agent');
+    const routed = mock.requests[0]!.messages.at(-1)!.content;
+    assert.match(routed, /Previous message, handled as a task \("agent"\): find the cheapest flight/);
+    assert.match(routed, /Message to route: the same for the 12th$/);
+  });
+
   test('does not call the model for a clear question', async () => {
     mock = await startMockOllama({ script: [] });
     const mode = await decideMode('what is this page about?', { ...DEFAULT_SETTINGS, ollamaUrl: mock.url }, null);

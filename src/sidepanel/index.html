@@ -9,7 +9,12 @@
   <body>
     <header class="bar">
       <div class="brand"><span class="brand-mark">✦</span><span>Qwen</span></div>
-      <button id="open-settings" class="icon-button" title="Settings" aria-label="Settings">&#9881;</button>
+      <div class="bar-actions">
+        <button id="new-chat" class="icon-button" type="button" title="New chat" aria-label="New chat">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8.5v4a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12.5V4.5A1.5 1.5 0 0 1 4 3h4"/><path d="M11.5 2.5l2 2L8 10H6V8z"/></svg>
+        </button>
+        <button id="open-settings" class="icon-button" type="button" title="Settings" aria-label="Settings">&#9881;</button>
+      </div>
     </header>
 
     <p id="status" class="status" role="status"></p>
@@ -22,6 +27,17 @@
     </div>
 
     <main id="transcript" class="transcript" aria-live="polite" data-testid="qwen-messages"></main>
+    <div id="empty" class="empty-state">
+      <span class="empty-mark" aria-hidden="true">✦</span>
+      <p class="empty-title">Ask about this page, or give me a task.</p>
+      <p class="empty-sub">Runs on your own machine through Ollama.</p>
+      <div class="empty-chips">
+        <button type="button" class="chip" data-prompt="Summarize this page">Summarize this page</button>
+        <button type="button" class="chip" data-prompt="What are the key points on this page?">Key points</button>
+        <button type="button" class="chip" data-prompt="Explain this page in simple terms">Explain it simply</button>
+        <button type="button" class="chip" data-fill="Search this site for ">Search this site for…</button>
+      </div>
+    </div>
 
     <div id="confirm" class="card confirm" hidden>
       <div class="card-head"><span id="confirm-icon" class="card-icon">!</span><span id="confirm-title">Allow this?</span></div>

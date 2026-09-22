@@ -96,6 +96,13 @@ export async function overlay(tabId: number, op: OverlayOp): Promise<void> {
   }
 }
 
+/** Plays the tab's video from `seconds` and brings the tab forward. */
+export async function seekVideo(tabId: number, seconds: number): Promise<void> {
+  await ensureContentScript(tabId);
+  await send(tabId, { command: 'seek', seconds });
+  await chrome.tabs.update(tabId, { active: true });
+}
+
 export async function readTranscript(tabId: number): Promise<TranscriptCue[] | null> {
   const context = await readPage(tabId, 1, true);
   return context.transcript;
