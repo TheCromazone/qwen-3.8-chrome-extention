@@ -709,6 +709,8 @@ async function runAsk(question: string): Promise<RunOutcome> {
   };
 
   let result: AskResult;
+  // The transcript is a live region; announce the answer once, not on every repaint.
+  answer.setAttribute('aria-busy', 'true');
   try {
     result = await askAboutPage(
       { question, tabId: tab.id!, settings, capabilities, history: [...history], signal: controller!.signal },
@@ -726,6 +728,9 @@ async function runAsk(question: string): Promise<RunOutcome> {
   } finally {
     cancelAnimationFrame(frame);
     thinking.finish();
+    answer.removeAttribute('aria-busy');
+    // Stopped mid-answer: keep everything that streamed, not just the last frame's worth.
+    if (streamed) renderMarkdown(answer, streamed, options);
   }
 
   finishAnswer(answer, result.answer || streamed || '(no answer)', options);

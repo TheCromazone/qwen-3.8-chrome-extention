@@ -53,6 +53,10 @@ export async function startMockOllama(options: MockOllamaOptions = {}): Promise<
       }
 
       if (req.url === '/api/show') {
+        if (typeof body.model === 'string' && !models.includes(body.model)) {
+          res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: `model '${body.model}' not found` }));
+          return;
+        }
         return json(res, {
           capabilities,
           details: { parameter_size: '27B', families: ['qwen3'] },

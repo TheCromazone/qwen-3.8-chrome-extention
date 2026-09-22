@@ -20,6 +20,12 @@ milliseconds. The panel says which it chose under your message.
 extension pulls the readable text out of the page, adds your selection if you
 have one, and adds the video transcript if you are on YouTube, then streams the
 answer into the side panel. No clicking, no loop; it should feel immediate.
+Answers render as markdown (lists, tables, code) with a Copy button, and on a
+YouTube video a cited timestamp like [4:10] is a button that plays the video
+from there. When the page is mostly pixels (a chart, a canvas app, a map, a
+PDF) or you ask how something looks, a screenshot goes with the question, to a
+model that can see. A model that thinks shows a "Thinking" line above the
+answer while it reasons.
 
 **Agent** — you describe a task and it works the page the way Gemini in Chrome
 does. It first shows you a two-sentence plan with Start task and Cancel. Then it
@@ -41,6 +47,18 @@ you first, unless the page suggested it, in which case it is refused outright.
 Ask mode also knows about your other tabs: ask "which of my open tabs is the
 better deal" and it reads each one and answers with the contents attributed to
 their titles, the way Chrome's own assistant does.
+
+Both modes share one conversation. A task's request and result become part of
+the chat, so "what did it cost?" or "book it" afterwards refers to what the
+task found, and a follow-up task is shown the last few turns. (Only the task
+itself sets which sites it may use; a site mentioned earlier in the chat is put
+to you like any other.) New chat, in the header, starts over. On a long chat
+the oldest exchanges are dropped before the model's context window would
+overflow.
+
+Right-click a selection for **Ask Qwen about "…"**, or a page for **Summarize
+this page with Qwen**. These always run as questions: selected text is page
+content, and it must not be able to start a task.
 
 ## Requirements
 
@@ -136,6 +154,16 @@ three. They are exposed in settings if you want to tune them:
 
 Also worth knowing:
 
+- **Every request uses the same context window.** Ollama reloads a model
+  whenever the context size changes — 14 to 23 seconds each time for the
+  default model on an RTX 5090 — so the extension never varies it, and when the
+  side panel opens it loads the model at that size (unless it is already
+  resident at it) while you type. If another program uses the same model
+  through the same Ollama with a different context size, the two will keep
+  reloading it for each other; set `OLLAMA_CONTEXT_LENGTH` on the Ollama server
+  to the extension's window (65536 by default) so requests that do not name a
+  size share it.
+
 - When a page does exceed the budget it is trimmed from the middle, not the
   end, so its conclusions survive.
 - **Maximum agent steps** is off by default (0), because a local model costs
@@ -173,6 +201,8 @@ Three rules are enforced in code and cannot be switched off:
 And one that can ask, if you turn it on in settings: clicking something that
 reads as a purchase, a send, a delete, or a confirmation, or submitting a form
 that is not a search, waits for you — with silence counting as no after a minute.
+Pressing Enter in a field counts as submitting it, and Enter or Space on a
+button counts as clicking it, so a key press cannot get round the question.
 
 **Bypass permissions**, in settings, turns off every ask: the plan card, the
 site card and the action card. The agent starts at once, opens the sites it
@@ -189,6 +219,13 @@ AI agent is additionally flagged inline, and the gates are enforced in code wher
 the model cannot talk its way past them. Password field contents are never put in the
 model's context.
 
+An answer cannot run anything either. The model's words can be steered by the
+page it read, and the side panel holds the debugger permission, so answers are
+built node by node, never through `innerHTML`: markup in an answer stays text,
+only http(s) and mailto links are live, and a markdown image is shown as a
+link and never fetched — fetching it would hand whatever its URL carries to
+whoever chose the URL.
+
 This reduces the risk; it does not eliminate it. Don't turn the confirmations off
 on a site where a mistake costs money.
 
@@ -199,7 +236,7 @@ so closing and reopening the side panel — or Chrome itself — shows the last 
 rather than a blank pane. A task only keeps *running* while the panel is open,
 though; if you close it mid-task, you will see how far it got and can start
 again. The stored copy keeps the first 6,000 characters of each step and the
-last 400 steps; it never leaves the machine.
+last 400 steps; it never leaves the machine. New chat deletes it.
 
 ## Development
 
@@ -235,7 +272,7 @@ side panel  ──  agent loop, page questions, all Ollama calls
      │                                            actions, YouTube transcripts
      └── fetch ─────────────▶ Ollama (localhost:11434)
 
-service worker  ──  opens the side panel. Nothing else.
+service worker  ──  opens the side panel, right-click entries, toolbar badge.
 ```
 
 A few decisions worth explaining:
@@ -253,6 +290,22 @@ the new page's element list, so the model is never working from a stale picture
 after a navigation — the numbers are regenerated each time and the newest list is
 always the one in front of it. This is what keeps it oriented when a click lands
 somewhere unexpected.
+
+**On a long page an agent step reads what is on screen.** A question gets the
+whole page (trimmed from the middle only if it must be). An agent step gets the
+text around the visible part, and is told how much lies above and below;
+otherwise every scroll position would look the same to it and scrolling would
+never show it anything new. `find_text` jumps to a phrase and scrolls there the
+way Ctrl+F does. Past 150 controls the element list is the 150 nearest the
+viewport, not the first 150 in the page, which on a shop are header and menus.
+Web components are walked through their open shadow roots, and on app-shell
+pages (Gmail, Slack) scrolling moves the pane that actually scrolls.
+
+**Keys are trusted too.** Clicks and typing go through the debugger so sites
+treat them as the user's; so do key presses, because the suggestion lists on
+flight and shop sites ignore a scripted ArrowDown or Enter. Typing clicks the
+field, selects what is in it, then inserts: a prefilled "From" box is
+replaced, not appended to.
 
 **It waits for the page to stop changing before reading it.** `load` fires long
 before a client-rendered page has finished drawing, so after anything that can
@@ -280,5 +333,5 @@ model reports image support, and only when the model asks for one.
 - The side panel has to stay open for an agent run to continue.
 - YouTube transcripts need captions to exist on the video; auto-generated ones are
   used when there are no manual ones.
-- Pages that render everything in a closed shadow root or a cross-origin iframe
-  are not visible to the extractor.
+- Content inside iframes, and inside closed shadow roots, is not visible to the
+  extractor. Open shadow roots, which is most web components, are.

@@ -181,6 +181,22 @@ describe('OllamaClient against a mock server', () => {
     }
   });
 
+  test('says how to pull a model that is not on the server', async () => {
+    const mock = await startMockOllama();
+    try {
+      await assert.rejects(
+        () => new OllamaClient(mock.url).capabilities('qwen3.8:70b'),
+        (error: unknown) => {
+          assert.ok(error instanceof OllamaError);
+          assert.equal(error.message, 'qwen3.8:70b is not on this Ollama server. Pull it with: ollama pull qwen3.8:70b');
+          return true;
+        },
+      );
+    } finally {
+      await mock.close();
+    }
+  });
+
   test('explains an unreachable server in terms of the two likely causes', async () => {
     const client = new OllamaClient('http://127.0.0.1:1');
     await assert.rejects(

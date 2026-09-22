@@ -70,6 +70,11 @@ export class OllamaClient {
     }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
+      // The first-run failure after the origin: a model name that was never pulled.
+      const missing = /model ['"]?(.+?)['"]? not found/.exec(errorMessage(text));
+      if (res.status === 404 && missing) {
+        throw new OllamaError('http', `${missing[1]} is not on this Ollama server. Pull it with: ollama pull ${missing[1]}`);
+      }
       throw new OllamaError('http', `Ollama returned ${res.status} for ${path}: ${text.slice(0, 400)}`);
     }
     return res;
@@ -172,6 +177,16 @@ export class OllamaClient {
     } finally {
       reader.releaseLock();
     }
+  }
+}
+
+/** The `error` field of an Ollama error body, or the body itself when it is not JSON. */
+function errorMessage(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { error?: unknown };
+    return typeof parsed.error === 'string' ? parsed.error : body;
+  } catch {
+    return body;
   }
 }
 
