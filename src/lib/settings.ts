@@ -40,7 +40,7 @@ export function coerceSettings(input: unknown): Settings {
         ? raw.reasoningEffort
         : DEFAULT_SETTINGS.reasoningEffort,
     keepAlive: coerceKeepAlive(raw.keepAlive),
-    maxSteps: Math.round(clampNumber(raw.maxSteps, 1, 200, DEFAULT_SETTINGS.maxSteps)),
+    maxSteps: coerceMaxSteps(raw.maxSteps),
     pageCharBudget: coercePageBudget(raw.pageCharBudget),
     useScreenshots: typeof raw.useScreenshots === 'boolean' ? raw.useScreenshots : DEFAULT_SETTINGS.useScreenshots,
     useThinking: typeof raw.useThinking === 'boolean' ? raw.useThinking : DEFAULT_SETTINGS.useThinking,
@@ -50,6 +50,13 @@ export function coerceSettings(input: unknown): Settings {
         : DEFAULT_SETTINGS.confirmRiskyActions,
     bypassPermissions: raw.bypassPermissions === true,
   };
+}
+
+/** 0 (or anything unusable) is "no limit"; a positive number caps the run. No upper cap: the model is local. */
+function coerceMaxSteps(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(1, Math.round(n));
 }
 
 /** 0 is "automatic"; anything else must be a usable cap. */

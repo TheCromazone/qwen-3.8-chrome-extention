@@ -222,7 +222,7 @@ async function runLoop(
     messages.push({ role: 'assistant', content: plan });
   }
 
-  while (iteration < settings.maxSteps) {
+  while (settings.maxSteps === 0 || iteration < settings.maxSteps) {
     if (signal.aborted) return finish('Stopped by the user.', false, true);
     if (state.takenOver) return finish('You took over. Stopped after the current step.', false, true);
     if (callbacks.checkpoint && (await callbacks.checkpoint()) === 'stop') {

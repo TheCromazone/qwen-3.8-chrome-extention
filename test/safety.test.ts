@@ -140,7 +140,11 @@ describe('coerceSettings', () => {
   test('clamps numbers into a usable range', () => {
     const settings = coerceSettings({ numCtx: 10, maxSteps: 9999, temperature: 12, pageCharBudget: 500 });
     assert.equal(settings.numCtx, 2048);
-    assert.equal(settings.maxSteps, 200);
+    assert.equal(settings.maxSteps, 9999, 'a local model gets no upper cap on steps');
+    assert.equal(DEFAULT_SETTINGS.maxSteps, 0, 'no limit by default');
+    assert.equal(coerceSettings({ maxSteps: 0 }).maxSteps, 0);
+    assert.equal(coerceSettings({ maxSteps: -3 }).maxSteps, 0);
+    assert.equal(coerceSettings({ maxSteps: 'lots' }).maxSteps, 0);
     assert.equal(settings.temperature, 2);
     assert.equal(settings.pageCharBudget, 1000);
   });

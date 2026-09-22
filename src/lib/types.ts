@@ -194,7 +194,11 @@ export interface Settings {
   reasoningEffort: ReasoningEffort;
   /** Ollama's keep_alive, so the model is not unloaded between questions. */
   keepAlive: string | number;
-  /** Hard ceiling on agent loop iterations, so a runaway task still terminates. */
+  /**
+   * Cap on agent loop iterations; 0 means none. The model is local, so a long
+   * task costs nothing but time, and the stuck detector, the take-over pill and
+   * Stop are what end a run that is going nowhere.
+   */
   maxSteps: number;
   /**
    * Characters of page text sent per question. 0 means "size it from numCtx",
@@ -223,7 +227,7 @@ export const DEFAULT_SETTINGS: Settings = {
   numCtx: 65536,
   reasoningEffort: 'low',
   keepAlive: '30m',
-  maxSteps: 30,
+  maxSteps: 0,
   pageCharBudget: 0,
   useScreenshots: true,
   useThinking: false,

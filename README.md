@@ -129,9 +129,10 @@ Also worth knowing:
 
 - When a page does exceed the budget it is trimmed from the middle, not the
   end, so its conclusions survive.
-- **Maximum agent steps** (30) is a hard stop, so a confused run always
-  terminates. It usually stops sooner: three actions in a row that leave the
-  page unchanged end the run rather than grinding through the remaining steps.
+- **Maximum agent steps** is off by default (0), because a local model costs
+  nothing but time. Set a number to cap a run. What ends a run that is going
+  nowhere is the stuck detector — three actions in a row that leave the page
+  unchanged — the "Take over task" pill in the page, and Stop.
 - **Ask before buying, sending, deleting or submitting** is on by default. Leave
   it on — see below. An unanswered prompt is declined after a minute, so a run
   never hangs on it.
