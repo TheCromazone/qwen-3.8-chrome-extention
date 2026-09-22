@@ -91,6 +91,9 @@ export default [
     name: 'confirmation-gate',
     group: 'F',
     modes: ['mock', 'real'],
+    // The gate is opt-in in the extension now (a prompt on every submit was
+    // the complaint); this task turns it on so it is still tested.
+    settings: { askBeforeRiskyActions: true },
     async run({ driver, open, ollama, fixtures, mode }) {
       if (mode === 'mock') {
         ollama.setScript([
