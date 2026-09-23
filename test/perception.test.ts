@@ -8,7 +8,7 @@ import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { extractReadableText, readableTextNear } from '../src/content/extract.ts';
 import { indexInteractiveElements } from '../src/content/elements.ts';
-import { findText, scrollPage } from '../src/content/actions.ts';
+import { findText, scrollPage, valueFor } from '../src/content/actions.ts';
 import { handleCommand, type Focused } from '../src/content/page-agent.ts';
 import { withDom, type DomHandle } from './helpers/dom.ts';
 import { present } from './helpers/present.ts';
@@ -88,6 +88,50 @@ describe('web components', () => {
     assert.equal(result.ok, true);
     assert.match(result.detail, /Shadow body text/);
     assert.equal(scrolled[0], root.querySelector('p'), 'the match is brought into view');
+  });
+});
+
+describe('frames', () => {
+  const PAGE = `<html><head><title>Course</title></head><body><main>
+    <p>Course header text above the frame, long enough to count as a paragraph.</p>
+    <iframe id="same"></iframe>
+    <p>Footer text below the frame.</p>
+  </main></body></html>`;
+
+  function fill(h: DomHandle): void {
+    const frame = present(h.document.querySelector<HTMLIFrameElement>('#same'), 'frame');
+    present(frame.contentDocument, 'frame document').body.innerHTML =
+      '<h2>Week 3</h2><p>The assignment is due on Friday at noon.</p><script>var noise = 1</script>';
+    // The frame has its own window, which jsdom leaves without scrollIntoView as it does the top one.
+    const win = frame.contentWindow as unknown as { Element: { prototype: { scrollIntoView: () => void } } };
+    win.Element.prototype.scrollIntoView = function scrollIntoView() {};
+  }
+
+  test('a same-origin frame is read where it sits in the page', () => {
+    handle = withDom(PAGE);
+    fill(handle);
+    const text = extractReadableText(handle.document);
+    assert.match(text, /## Week 3/);
+    assert.match(text, /due on Friday at noon/);
+    assert.ok(text.indexOf('due on Friday') < text.indexOf('Footer text'), 'in page order');
+    assert.doesNotMatch(text, /noise/);
+  });
+
+  test('find_text finds text inside it', () => {
+    handle = withDom(PAGE);
+    fill(handle);
+    const result = findText('due on friday');
+    assert.equal(result.ok, true);
+    assert.match(result.detail, /assignment is due/);
+  });
+
+  test('a frame whose document cannot be reached stays out', () => {
+    handle = withDom(PAGE);
+    const frame = present(handle.document.querySelector<HTMLIFrameElement>('#same'), 'frame');
+    Object.defineProperty(frame, 'contentDocument', { value: null }); // what a cross-origin frame reports
+    const text = extractReadableText(handle.document);
+    assert.match(text, /Course header text/);
+    assert.match(text, /Footer text below the frame/);
   });
 });
 
@@ -205,6 +249,41 @@ describe('scrolling', () => {
     const result = scrollPage('down');
     assert.equal(result.ok, false);
     assert.match(result.detail, /already on screen/);
+  });
+});
+
+describe('picker fields and rich editors', () => {
+  test('normalises what a model writes into what a picker accepts', () => {
+    assert.equal(valueFor('date', '2027-01-08'), '2027-01-08');
+    assert.equal(valueFor('date', '01/08/2027'), '2027-01-08');
+    assert.equal(valueFor('date', 'January 8, 2027'), '2027-01-08');
+    assert.equal(valueFor('time', '2:30 PM'), '14:30');
+    assert.equal(valueFor('time', '12:15 am'), '00:15');
+    assert.equal(valueFor('time', '9:05'), '09:05');
+    assert.equal(valueFor('month', 'January 2027'), '2027-01');
+    assert.equal(valueFor('datetime-local', '2027-01-08 10:00'), '2027-01-08T10:00');
+    assert.equal(valueFor('text', ' as typed '), 'as typed');
+  });
+
+  const FORM = `<html><body><main>
+    <label for="d">Depart</label><input id="d" type="date" />
+    <div id="ed" contenteditable="true" aria-label="Reply">old draft</div>
+  </main></body></html>`;
+
+  test('a date field is given its value, and says so when it will not take one', async () => {
+    handle = withDom(FORM);
+    const [date, editor] = indexInteractiveElements(handle.document);
+    const typed = (await handleCommand({ command: 'act', action: { kind: 'type', ref: date!.ref, text: 'January 8, 2027' } })) as { ok: boolean; detail: string };
+    assert.equal(typed.ok, true);
+    assert.equal(present(handle.document.querySelector<HTMLInputElement>('#d'), 'date').value, '2027-01-08');
+
+    const rejected = (await handleCommand({ command: 'act', action: { kind: 'type', ref: date!.ref, text: 'next Tuesday' } })) as { ok: boolean; detail: string };
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.detail, /YYYY-MM-DD/);
+
+    const replaced = (await handleCommand({ command: 'act', action: { kind: 'type', ref: editor!.ref, text: 'See you at six' } })) as { ok: boolean };
+    assert.equal(replaced.ok, true);
+    assert.equal(present(handle.document.querySelector('#ed'), 'editor').textContent, 'See you at six');
   });
 });
 

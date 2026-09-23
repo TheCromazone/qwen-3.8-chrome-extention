@@ -298,8 +298,9 @@ otherwise every scroll position would look the same to it and scrolling would
 never show it anything new. `find_text` jumps to a phrase and scrolls there the
 way Ctrl+F does. Past 150 controls the element list is the 150 nearest the
 viewport, not the first 150 in the page, which on a shop are header and menus.
-Web components are walked through their open shadow roots, and on app-shell
-pages (Gmail, Slack) scrolling moves the pane that actually scrolls.
+Web components are walked through their open shadow roots, a same-origin
+frame's text is read where the frame sits, and on app-shell pages (Gmail,
+Slack) scrolling moves the pane that actually scrolls.
 
 **Keys are trusted too.** Clicks and typing go through the debugger so sites
 treat them as the user's; so do key presses, because the suggestion lists on
@@ -333,5 +334,6 @@ model reports image support, and only when the model asks for one.
 - The side panel has to stay open for an agent run to continue.
 - YouTube transcripts need captions to exist on the video; auto-generated ones are
   used when there are no manual ones.
-- Content inside iframes, and inside closed shadow roots, is not visible to the
-  extractor. Open shadow roots, which is most web components, are.
+- Content inside cross-origin iframes, and inside closed shadow roots, is not
+  visible to the extractor. Open shadow roots (most web components) are, and so
+  is the text of a same-origin iframe, though the agent cannot click inside one.

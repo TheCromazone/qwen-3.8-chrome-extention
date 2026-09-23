@@ -13,6 +13,7 @@ import {
   scrollPage,
   scrollProgress,
   selectOption,
+  takesValue,
   typeIntoRef,
   type ActionResult,
 } from './actions.ts';
@@ -50,6 +51,8 @@ export type Located =
       center: { x: number; y: number };
       rect: { x: number; y: number; width: number; height: number };
       sensitive: boolean;
+      /** A date, time or colour picker: typing does not reach it, it is given its value. */
+      takesValue: boolean;
     }
   | { ok: false; detail: string };
 
@@ -135,6 +138,7 @@ function locate(ref: number, focus: boolean): Located {
     center: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
     rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
     sensitive: isSensitiveField(el),
+    takesValue: takesValue(el),
   };
 }
 
@@ -146,7 +150,7 @@ function focused(): Focused {
   const editable =
     el.tagName === 'INPUT'
       ? !/^(button|submit|reset|checkbox|radio|file|image|range|color)$/.test(type)
-      : el.tagName === 'TEXTAREA' || Boolean((el as HTMLElement).isContentEditable) || el.closest('[contenteditable="true"], [contenteditable=""]') !== null;
+      : el.tagName === 'TEXTAREA' || Boolean((el as HTMLElement).isContentEditable) || el.closest('[contenteditable]:not([contenteditable="false"])') !== null;
   return { kind: editable ? 'editable' : 'control', name: accessibleName(el), role: inferRole(el) };
 }
 

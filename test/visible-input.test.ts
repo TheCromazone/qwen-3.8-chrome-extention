@@ -85,6 +85,27 @@ describe('visible input through the debugger', () => {
     );
   });
 
+  test('gives a date picker its value instead of typing, which would leave it empty', async () => {
+    mock = await startMockOllama({
+      script: [{ toolCalls: [call('type_text', { ref: 1, text: '01/08/2027' })] }, { toolCalls: [call('finish', { summary: 'ok' })] }],
+    });
+    chrome = installFakeChrome({
+      pages: {
+        'https://a.test/': `<html><head><title>Book</title></head><body><main>
+          <p>${'Choose your dates. '.repeat(15)}</p>
+          <label for="d">Depart</label><input id="d" type="date" />
+        </main></body></html>`,
+      },
+      startUrl: 'https://a.test/',
+    });
+
+    await runAgent(runOptions('depart on 8 January', { inputMode: 'debugger' }), { onStep: () => {}, requestConfirmation: async () => false });
+
+    assert.ok(!chrome.debuggerCommands.some((c) => c.method === 'Input.insertText'), 'no trusted typing into the picker');
+    const result = present(mock.requests[1]?.messages.at(-1), 'the type_text result').content;
+    assert.match(result, /Typed "2027-01-08" into \[1\]/);
+  });
+
   test('presses keys through the debugger, so a suggestion list responds to them', async () => {
     mock = await startMockOllama({
       script: [

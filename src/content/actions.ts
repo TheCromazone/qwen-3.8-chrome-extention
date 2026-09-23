@@ -73,15 +73,35 @@ export function typeIntoRef(ref: number, text: string, submit: boolean): ActionR
   const target = el as HTMLElement;
   target.focus?.({ preventScroll: true });
 
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  // True when the browser fired its own input event, so a synthetic one would repeat it.
+  let native = false;
+  let typed = text;
+  if (takesValue(el)) {
+    const input = el as HTMLInputElement;
+    typed = valueFor(input.type, text);
+    setNativeValue(input, typed);
+    // A picker that rejects a value is left empty rather than erroring.
+    if (typed && !input.value) {
+      return fail(`"${text}" is not a value [${ref}] accepts.${input.type === 'date' ? ' Give the date as YYYY-MM-DD.' : ''}`);
+    }
+  } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     setNativeValue(el, text);
-  } else if (el.getAttribute('contenteditable') === 'true') {
-    el.textContent = text;
+  } else if (target.isContentEditable || /^(true|plaintext-only|)$/i.test(el.getAttribute('contenteditable') ?? '-')) {
+    // Select what is there and insert through the editing command: it fires a
+    // real input event and keeps undo, where writing textContent goes unseen
+    // by a rich editor's own model.
+    const doc = el.ownerDocument;
+    const range = doc.createRange();
+    range.selectNodeContents(el);
+    doc.getSelection()?.removeAllRanges();
+    doc.getSelection()?.addRange(range);
+    native = Boolean(doc.execCommand?.('insertText', false, text));
+    if (!native) el.textContent = text;
   } else {
     return fail(`Element ${ref} is a ${el.tagName.toLowerCase()}, which does not accept typed text.`);
   }
 
-  el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+  if (!native) el.dispatchEvent(new InputEvent('input', { bubbles: true, data: typed, inputType: 'insertText' }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
 
   if (submit) {
@@ -93,7 +113,44 @@ export function typeIntoRef(ref: number, text: string, submit: boolean): ActionR
     if (form) form.requestSubmit?.();
   }
 
-  return { ok: true, detail: `Typed ${JSON.stringify(text.slice(0, 80))} into [${ref}]${submit ? ' and submitted' : ''}.` };
+  return { ok: true, detail: `Typed ${JSON.stringify(typed.slice(0, 80))} into [${ref}]${submit ? ' and submitted' : ''}.` };
+}
+
+/** Input types the browser draws as pickers: typing does not reach them, so they are given their value. */
+const VALUE_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range']);
+
+export function takesValue(el: Element): boolean {
+  return el.tagName === 'INPUT' && VALUE_TYPES.has((el.getAttribute('type') ?? '').toLowerCase());
+}
+
+/**
+ * What a picker accepts, from what a model is likely to write: a date field
+ * takes 2027-01-08, not 01/08/2027 or "January 8, 2027"; a time field takes
+ * 14:30, not 2:30 PM. Anything else passes through for the field to judge.
+ */
+export function valueFor(type: string, text: string): string {
+  const t = text.trim();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const clock = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*(?:([ap])\.?m\.?)?$/i.exec(t);
+  const hhmm = (h: number, m: string, half?: string) =>
+    `${pad(half ? (h % 12) + (half.toLowerCase() === 'p' ? 12 : 0) : h)}:${m}`;
+  // A bare ISO date parses as UTC midnight, which is the day before west of Greenwich; everything else parses local.
+  const date = /^\d{4}-\d{2}-\d{2}/.test(t) ? null : new Date(t);
+  const valid = date && !Number.isNaN(date.getTime());
+  const day = valid ? `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` : null;
+
+  switch (type) {
+    case 'time':
+      return clock ? hhmm(Number(clock[1]), clock[2]!, clock[3]) : t;
+    case 'date':
+      return day ?? t;
+    case 'month':
+      return /^\d{4}-\d{2}$/.test(t) ? t : (day?.slice(0, 7) ?? t);
+    case 'datetime-local':
+      return valid ? `${day}T${pad(date.getHours())}:${pad(date.getMinutes())}` : t.replace(' ', 'T');
+    default:
+      return t;
+  }
 }
 
 /**

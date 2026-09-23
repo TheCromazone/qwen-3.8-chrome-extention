@@ -1,7 +1,7 @@
 /** Readable-text extraction. Pure DOM work, so it is testable against a parsed document. */
 
 const BLOCKED_TAGS = new Set([
-  'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO',
+  'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO',
 ]);
 
 /** Containers that usually hold chrome rather than content. */
@@ -13,16 +13,23 @@ const CHROME_SELECTORS = [
 
 const BLOCK_TAGS = new Set([
   'P', 'DIV', 'SECTION', 'ARTICLE', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'FIGCAPTION', 'DD', 'DT', 'TD', 'TH', 'BR', 'HR',
+  'IFRAME',
 ]);
 
 /**
- * Children as the page renders them: a shadow host shows its shadow tree and a
- * <slot> shows what was assigned to it. Walking childNodes instead misses every
- * web component's content (Reddit, Salesforce, Material web components).
+ * Children as the page renders them: a shadow host shows its shadow tree, a
+ * <slot> shows what was assigned to it, and a same-origin <iframe> shows its
+ * document. Walking childNodes instead misses every web component's content
+ * (Reddit, Salesforce, Material web components) and every framed page (course
+ * sites, classic editors). A cross-origin frame has no document here: it stays out.
  */
 export function renderedChildren(node: Node): Node[] {
   if (node.nodeType !== Node.ELEMENT_NODE) return Array.from(node.childNodes);
   const el = node as Element;
+  if (el.tagName === 'IFRAME') {
+    const body = (el as HTMLIFrameElement).contentDocument?.body;
+    return body ? [body] : [];
+  }
   if (el.shadowRoot) return Array.from(el.shadowRoot.childNodes);
   if (el.tagName === 'SLOT') {
     const assigned = (el as HTMLSlotElement).assignedNodes?.({ flatten: true }) ?? [];
@@ -149,16 +156,23 @@ function extractLines(doc: Document, positions: boolean): TextLine[] {
   let top = 0;
   let bottom = 0;
   let measured = false;
-  const range = positions ? doc.createRange?.() : undefined;
+  /** Where the frame being walked sits in the top viewport; a frame's rects are relative to its own. */
+  let frameTop = 0;
+  /** One range per document: a range cannot select a node in another frame's document. */
+  const ranges = new Map<Document, Range | undefined>();
 
   const measure = (node: Node) => {
     measured = true;
+    const owner = node.ownerDocument;
+    if (!positions || !owner) return;
+    if (!ranges.has(owner)) ranges.set(owner, owner.createRange?.());
+    const range = ranges.get(owner);
     if (typeof range?.getBoundingClientRect !== 'function') return;
     try {
       range.selectNodeContents(node);
       const rect = range.getBoundingClientRect();
-      top = rect.top;
-      bottom = rect.bottom;
+      top = rect.top + frameTop;
+      bottom = rect.bottom + frameTop;
     } catch {
       /* a node that cannot be measured keeps the last known position */
     }
@@ -200,7 +214,10 @@ function extractLines(doc: Document, positions: boolean): TextLine[] {
     if (block) flush();
     if (el.tagName === 'LI') current += '- ';
 
+    const shift = positions && el.tagName === 'IFRAME' ? el.getBoundingClientRect().top : 0;
+    frameTop += shift;
     for (const child of renderedChildren(el)) visit(child);
+    frameTop -= shift;
 
     if (block) flush();
   };

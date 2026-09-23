@@ -109,6 +109,27 @@ function setStatus(text: string, isError = false): void {
   ui.status.classList.toggle('is-error', isError);
 }
 
+const WAITING = 'Waiting for the model: it may be loading, or busy with another request.';
+
+/**
+ * Says so when the model has not responded for a few seconds, which is a load
+ * (15-25s for a 27B model) or Ollama serving someone else, not a hang. Returns
+ * the function to call once it responds.
+ */
+function slowModelHint(): () => void {
+  const before = ui.status.textContent ?? '';
+  let shown = false;
+  const timer = setTimeout(() => {
+    shown = true;
+    setStatus(WAITING);
+  }, 5000);
+  return () => {
+    clearTimeout(timer);
+    if (shown && ui.status.textContent === WAITING) setStatus(before);
+    shown = false;
+  };
+}
+
 function showError(text: string, canRetry = Boolean(lastRequest)): void {
   ui.errorText.textContent = text;
   ui.errorRetry.hidden = !canRetry;
@@ -656,16 +677,21 @@ async function probeCapabilities(): Promise<void> {
     ].filter(Boolean);
     const ready = `${capabilities.model} · ${can.length ? can.join(', ') : 'text only'}`;
     setStatus(ready);
-    // Load the model while the user is still typing, not on their first question.
-    const loading = `${ready} · loading into memory…`;
-    const slow = setTimeout(() => !controller && setStatus(loading), 400);
-    void client
-      .warm(settings.model, settings.keepAlive, settings.numCtx)
-      .catch(() => false)
-      .finally(() => {
-        clearTimeout(slow);
-        if (ui.status.textContent === loading) setStatus(ready);
-      });
+    // Load the model while the user is still typing, not on their first
+    // question. Not once a run has started: its own request loads the model,
+    // and a second one would only queue behind the same load.
+    setTimeout(() => {
+      if (controller) return;
+      const loading = `${ready} · loading into memory…`;
+      const slow = setTimeout(() => !controller && setStatus(loading), 400);
+      void client
+        .warm(settings.model, settings.keepAlive, settings.numCtx)
+        .catch(() => false)
+        .finally(() => {
+          clearTimeout(slow);
+          if (ui.status.textContent === loading) setStatus(ready);
+        });
+    }, 1500);
   } catch (error) {
     capabilities = null;
     setStatus(describeError(error), true);
@@ -711,10 +737,12 @@ async function runAsk(question: string): Promise<RunOutcome> {
   let result: AskResult;
   // The transcript is a live region; announce the answer once, not on every repaint.
   answer.setAttribute('aria-busy', 'true');
+  const responded = slowModelHint();
   try {
     result = await askAboutPage(
       { question, tabId: tab.id!, settings, capabilities, history: [...history], signal: controller!.signal },
       (token, kind) => {
+        responded();
         if (kind === 'thinking') {
           thought += token;
           thinking.update(thought);
@@ -726,6 +754,7 @@ async function runAsk(question: string): Promise<RunOutcome> {
       },
     );
   } finally {
+    responded();
     cancelAnimationFrame(frame);
     thinking.finish();
     answer.removeAttribute('aria-busy');
@@ -756,6 +785,8 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
   // Bypass skips the plan card too: a plan nobody is asked to start is just delay.
   const showPlan = opts.plan ?? !settings.bypassPermissions;
   if (!showPlan) badge('Task started', 'started');
+  // Until the model's first reply (the plan, or the first step), a slow start is explained.
+  const responded = slowModelHint();
   try {
     const result = await runAgent(
       {
@@ -770,8 +801,12 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
         history: [...history],
       },
       {
-        onStep: recordStep,
+        onStep: (step) => {
+          responded();
+          recordStep(step);
+        },
         onToken: (token, kind) => {
+          responded();
           if (kind !== 'thinking' || !view?.live) return;
           thoughtLine().textContent += token;
           scrollToEnd();
@@ -792,6 +827,7 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
     ui.contextNote.textContent = `${result.steps} step${result.steps === 1 ? '' : 's'}`;
     return { answer: result.summary, result };
   } finally {
+    responded();
     view = null;
     runTab = null;
     void refreshSharing();

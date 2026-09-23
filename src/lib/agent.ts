@@ -492,6 +492,12 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
         if (where.sensitive) return credentialRefusal(ctx, ref, name, args);
         await tabs.overlay(tabId, { kind: 'move', x: where.center.x, y: where.center.y, width: where.rect.width, height: where.rect.height });
         await pause(380);
+        if (where.takesValue) {
+          // Trusted typing leaves a date or time picker empty; it is given its value instead.
+          const result = await tabs.performAction(tabId, { kind: 'type', ref, text, submit });
+          await tabs.overlay(tabId, { kind: 'pulse' });
+          return withObservation(ctx, result.detail, { settle: submit });
+        }
         await ctx.input.click(where.center.x, where.center.y);
         // The click put the caret where it landed, inside any text already
         // there; select it all so the insert replaces it rather than splitting it.
