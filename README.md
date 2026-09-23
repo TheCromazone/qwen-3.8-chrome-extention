@@ -306,7 +306,9 @@ Slack) scrolling moves the pane that actually scrolls.
 treat them as the user's; so do key presses, because the suggestion lists on
 flight and shop sites ignore a scripted ArrowDown or Enter. Typing clicks the
 field, selects what is in it, then inserts: a prefilled "From" box is
-replaced, not appended to.
+replaced, not appended to. Date and time pickers, which typing leaves empty,
+are given their value instead, with "January 8, 2027" or "2:30 PM" turned into
+the form the field accepts.
 
 **It waits for the page to stop changing before reading it.** `load` fires long
 before a client-rendered page has finished drawing, so after anything that can
