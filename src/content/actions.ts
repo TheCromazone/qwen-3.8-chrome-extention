@@ -298,3 +298,93 @@ export function scrollProgress(): number {
   if (scrollable <= 0) return 1;
   return Math.min(1, Math.max(0, (pane ? pane.scrollTop : window.scrollY) / scrollable));
 }
+
+function centerOf(el: Element): { x: number; y: number } {
+  const rect = el.getBoundingClientRect();
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+
+function mouseAt(target: EventTarget, type: string, at: { x: number; y: number }, buttons = 0): void {
+  const init: MouseEventInit = { bubbles: true, cancelable: true, view: window, clientX: at.x, clientY: at.y, button: 0, buttons };
+  target.dispatchEvent(type.startsWith('pointer') ? new PointerEvent(type, { ...init, isPrimary: true }) : new MouseEvent(type, init));
+}
+
+/**
+ * Page-script hover, for when the debugger is not attached. Script listeners
+ * see it; a CSS :hover rule does not, which only trusted input can trigger.
+ */
+export function hoverElement(el: Element, label: string): ActionResult {
+  scrollIntoView(el);
+  const at = centerOf(el);
+  for (const type of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove']) mouseAt(el, type, at);
+  return { ok: true, detail: `Hovered over ${label} (page-script events; a CSS-only hover effect may not show).` };
+}
+
+/** Page-script drag: HTML5 drag events with a shared DataTransfer, then the mouse sequence script libraries listen for. */
+export function dragElement(from: Element, to: Element, label: string): ActionResult {
+  scrollIntoView(from);
+  const a = centerOf(from);
+  const b = centerOf(to);
+  // ponytail: plain mouse events where DragEvent is missing (jsdom); Chrome always has it.
+  const Drag = typeof DragEvent === 'function' ? DragEvent : MouseEvent;
+  const dataTransfer = typeof DataTransfer === 'function' ? new DataTransfer() : null;
+  const drag = (target: Element, type: string, at: { x: number; y: number }) =>
+    target.dispatchEvent(new Drag(type, { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y, dataTransfer }));
+  mouseAt(from, 'pointerdown', a, 1);
+  mouseAt(from, 'mousedown', a, 1);
+  drag(from, 'dragstart', a);
+  drag(to, 'dragenter', b);
+  drag(to, 'dragover', b);
+  drag(to, 'drop', b);
+  drag(from, 'dragend', b);
+  mouseAt(document, 'mousemove', { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, 1);
+  mouseAt(document, 'mousemove', b, 1);
+  mouseAt(to, 'pointerup', b);
+  mouseAt(to, 'mouseup', b);
+  return { ok: true, detail: `Dragged ${label}.` };
+}
+
+export type MediaCommand = 'play' | 'pause' | 'seek' | 'mute' | 'unmute';
+
+/** Plays, pauses, seeks or mutes the page's main video (the largest visible one), or its first audio. */
+export async function controlMedia(command: MediaCommand, seconds?: number): Promise<ActionResult> {
+  const media = Array.from(document.querySelectorAll<HTMLMediaElement>('video, audio'));
+  const area = (m: HTMLMediaElement) => {
+    const rect = m.getBoundingClientRect();
+    return m instanceof HTMLVideoElement ? rect.width * rect.height : 0;
+  };
+  const main = media.sort((x, y) => area(y) - area(x))[0];
+  if (!main) return fail('There is no video or audio on this page.');
+  const clock = (s: number) => {
+    const t = Math.max(0, Math.floor(s));
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const sec = String(t % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+  };
+  let blocked = false;
+  switch (command) {
+    case 'play':
+      // Chrome's autoplay rule can refuse a play() no one clicked for; say so rather than claim it plays.
+      await main.play()?.catch(() => (blocked = true));
+      break;
+    case 'pause':
+      main.pause();
+      break;
+    case 'seek':
+      if (seconds === undefined || !Number.isFinite(seconds)) return fail('seek needs seconds, e.g. 95 for 1:35.');
+      main.currentTime = Math.max(0, seconds);
+      break;
+    case 'mute':
+      main.muted = true;
+      break;
+    case 'unmute':
+      main.muted = false;
+      break;
+  }
+  const kind = main instanceof HTMLVideoElement ? 'video' : 'audio';
+  const length = Number.isFinite(main.duration) ? ` of ${clock(main.duration)}` : '';
+  const state = main.paused ? 'paused' : 'playing';
+  const why = blocked ? ' Chrome would not start it without a click on the page; click its play button instead.' : '';
+  return { ok: !blocked, detail: `The ${kind} is ${state} at ${clock(main.currentTime)}${length}${main.muted ? ', muted' : ''}.${why}` };
+}

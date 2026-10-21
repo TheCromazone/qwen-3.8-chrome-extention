@@ -10,12 +10,20 @@
     <header class="bar">
       <div class="brand"><span class="brand-mark">✦</span><span>Qwen</span></div>
       <div class="bar-actions">
+        <button id="open-history" class="icon-button" type="button" title="Chat history" aria-label="Chat history" aria-expanded="false">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M2.5 2.5v2.5H5"/><path d="M8 5v3l2 1.5"/></svg>
+        </button>
         <button id="new-chat" class="icon-button" type="button" title="New chat" aria-label="New chat">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8.5v4a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12.5V4.5A1.5 1.5 0 0 1 4 3h4"/><path d="M11.5 2.5l2 2L8 10H6V8z"/></svg>
         </button>
         <button id="open-settings" class="icon-button" type="button" title="Settings" aria-label="Settings">&#9881;</button>
       </div>
     </header>
+
+    <div id="history" class="history" hidden>
+      <p class="history-head">Recent chats</p>
+      <div id="history-list" class="history-list"></div>
+    </div>
 
     <p id="status" class="status" role="status"></p>
     <div id="error" class="error-banner" role="alert" data-testid="qwen-error" hidden>
@@ -30,11 +38,10 @@
     <div id="empty" class="empty-state">
       <span class="empty-mark" aria-hidden="true">✦</span>
       <p class="empty-title">Ask about this page, or give me a task.</p>
-      <p class="empty-sub">Runs on your own machine through Ollama.</p>
-      <div class="empty-chips">
+      <p class="empty-sub">Runs on your own machine. Type / for skills, @ to share tabs or use an app.</p>
+      <div id="suggestions" class="empty-chips">
         <button type="button" class="chip" data-prompt="Summarize this page">Summarize this page</button>
         <button type="button" class="chip" data-prompt="What are the key points on this page?">Key points</button>
-        <button type="button" class="chip" data-prompt="Explain this page in simple terms">Explain it simply</button>
         <button type="button" class="chip" data-fill="Search this site for ">Search this site for…</button>
       </div>
     </div>
@@ -69,16 +76,33 @@
     <form id="composer" class="composer">
       <div class="composer-chips">
         <button id="sharing" type="button" class="sharing" hidden><span class="sharing-dot"></span><span id="sharing-text"></span></button>
+        <span id="pins" class="pins"></span>
         <span id="bypass-note" class="bypass-note" hidden title="The agent will not ask before opening new sites or taking risky actions. Change this in settings.">Bypass permissions on</span>
       </div>
-      <textarea
-        id="input"
-        rows="2"
-        placeholder="Ask about this page, or tell me what to do…"
-        aria-label="Message"
-        data-testid="qwen-input"
-      ></textarea>
+      <div id="attachments" class="attachments" hidden></div>
+      <div class="input-wrap">
+        <div id="picker" class="picker" role="listbox" aria-label="Suggestions" hidden></div>
+        <textarea
+          id="input"
+          rows="2"
+          placeholder="Ask about this page, or tell me what to do…"
+          aria-label="Message"
+          data-testid="qwen-input"
+        ></textarea>
+      </div>
       <div class="composer-actions">
+        <button id="mic" class="icon-button" type="button" title="Speak (on-device)" aria-label="Speak" aria-pressed="false">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5"/><path d="M3 8a5 5 0 0 0 10 0M8 13v1.5"/></svg>
+        </button>
+        <button id="region" class="icon-button" type="button" title="Ask about part of the page" aria-label="Select an area of the page">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M1.5 5V2.5a1 1 0 0 1 1-1H5M11 1.5h2.5a1 1 0 0 1 1 1V5M14.5 11v2.5a1 1 0 0 1-1 1H11M5 14.5H2.5a1 1 0 0 1-1-1V11"/></svg>
+        </button>
+        <select id="model-pick" class="model-pick" aria-label="Model" title="Model"></select>
+        <select id="effort-pick" class="model-pick effort-pick" aria-label="Thinking" title="How hard the model thinks" hidden>
+          <option value="low">Fast</option>
+          <option value="medium">Balanced</option>
+          <option value="high">Deep</option>
+        </select>
         <span id="context-note" class="context-note"></span>
         <button id="takeover" type="button" class="mag" hidden>Take over</button>
         <button id="stop" type="button" class="mag is-danger" hidden>Stop</button>

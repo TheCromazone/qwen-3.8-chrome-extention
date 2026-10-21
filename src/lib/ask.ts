@@ -6,9 +6,10 @@
  * readable tab in the window is read and attributed, because comparing open
  * tabs is most of what people use a browser assistant for.
  */
-import { OllamaClient, collectStream, splitInlineThinking } from './ollama.ts';
+import { collectStream, splitInlineThinking } from './ollama.ts';
+import { createClient } from './client.ts';
 import { estimateTokens } from './context.ts';
-import { ASK_SYSTEM_PROMPT, renderPageContext } from './prompts.ts';
+import { ASK_SYSTEM_PROMPT, renderPageContext, userContext } from './prompts.ts';
 import { isBlockedUrl, wrapUntrusted } from './safety.ts';
 import { resolvePageBudget } from './settings.ts';
 import { captureScreenshot, listTabs, readPage } from './tab-driver.ts';
@@ -22,6 +23,10 @@ export interface AskOptions {
   /** Earlier turns in this conversation, oldest first. */
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   signal: AbortSignal;
+  /** Tabs the user shared with @, read in full alongside the current one. */
+  pinnedTabIds?: number[];
+  /** Images the user attached (base64, no data: prefix): a page region, a page image, a paste. */
+  images?: string[];
 }
 
 export interface AskResult {
@@ -64,20 +69,31 @@ export async function askAboutPage(
   const readable = open.filter(
     (tab) => tab.id !== undefined && typeof tab.url === 'string' && /^https?:/i.test(tab.url) && !isBlockedUrl(tab.url),
   );
-  const others = readable.filter((tab) => tab.id !== tabId).slice(0, MAX_TABS - 1);
-  const readAll = mentionsTabs(options.question) && others.length > 0;
+  // Tabs the user pinned with @ are read whatever the question says; otherwise
+  // every tab is read only when the question is about tabs.
+  const pinned = readable.filter((tab) => tab.id !== tabId && options.pinnedTabIds?.includes(tab.id!));
+  const others = (pinned.length ? pinned : readable.filter((tab) => tab.id !== tabId)).slice(0, MAX_TABS - 1);
+  const readAll = pinned.length > 0 || (mentionsTabs(options.question) && others.length > 0);
   const perTab = readAll ? Math.floor(budget / (others.length + 1)) : budget;
 
   const context = await readPage(tabId, perTab, true);
   const currentIndex = Math.max(0, open.findIndex((tab) => tab.id === tabId));
 
+  const attached = options.images ?? [];
+  if (attached.length && !capabilities?.vision) {
+    throw new Error(`${settings.model} cannot see images. Pick a model with vision in the model menu, or remove the image.`);
+  }
   // What the text cannot carry — a chart, a canvas app, a PDF, a photo — goes
   // as a screenshot, to a model that can see. Only then: pixels are slow.
   let image: string | null = null;
-  if (capabilities?.vision && settings.useScreenshots && (context.originalLength < THIN_PAGE_CHARS || isVisualQuestion(options.question))) {
+  if (!attached.length && capabilities?.vision && settings.useScreenshots && (context.originalLength < THIN_PAGE_CHARS || isVisualQuestion(options.question))) {
     const tab = open.find((t) => t.id === tabId);
     if (tab?.active && tab.windowId !== undefined) image = await captureScreenshot(tab.windowId, 'jpeg').catch(() => null);
   }
+  const images = attached.length ? attached : image ? [image] : [];
+  const imageNote = attached.length
+    ? `\n\n(The user attached ${attached.length === 1 ? 'an image' : `${attached.length} images`}; the question is about ${attached.length === 1 ? 'it' : 'them'}.)`
+    : '\n\n(A screenshot of the visible part of the page is attached.)';
 
   const blocks = [wrapUntrusted('page', `Tab ${currentIndex + 1} (current)\n${renderPageContext(context)}`)];
 
@@ -99,18 +115,16 @@ export async function askAboutPage(
     .join('\n');
   if (tabList) blocks.push(`Open tabs in this window:\n${tabList}`);
 
-  const client = new OllamaClient(settings.ollamaUrl);
+  const client = createClient(settings);
   const turns = options.history.map((turn) => ({ role: turn.role, content: turn.content }));
   const build = (): ChatMessage[] => [
-    { role: 'system', content: ASK_SYSTEM_PROMPT },
+    { role: 'system', content: ASK_SYSTEM_PROMPT + userContext(settings.personalContext) },
     // The pages go ahead of the conversation, so while the page is unchanged
     // the prompt prefix is too, and Ollama reuses its cache for a follow-up.
     { role: 'user', content: blocks.join('\n\n') },
     { role: 'assistant', content: 'I have read the page. What would you like to know about it?' },
     ...turns,
-    image
-      ? { role: 'user', content: `${options.question}\n\n(A screenshot of the visible part of the page is attached.)`, images: [image] }
-      : { role: 'user', content: options.question },
+    images.length ? { role: 'user', content: `${options.question}${imageNote}`, images } : { role: 'user', content: options.question },
   ];
   // A long chat beside a long page would outgrow the window, and Ollama
   // refuses the whole request; the oldest exchanges go first.
@@ -139,6 +153,6 @@ export async function askAboutPage(
     thinking: (collected.thinking || thinking).trim(),
     context,
     tabsRead: readAll ? others.length + 1 : 1,
-    screenshot: Boolean(image),
+    screenshot: Boolean(image) || attached.length > 0,
   };
 }

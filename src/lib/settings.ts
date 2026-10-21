@@ -1,23 +1,28 @@
-/** Settings persistence. Stored in chrome.storage.sync so they follow the profile. */
+/**
+ * Settings persistence. Stored in chrome.storage.sync so they follow the
+ * profile, except the API key: synced storage leaves the machine, so the key
+ * stays in chrome.storage.local.
+ */
 import { DEFAULT_SETTINGS, type Settings } from './types.ts';
 
 const KEY = 'settings';
+const SECRET = 'apiKey';
 
 export async function loadSettings(): Promise<Settings> {
-  const stored = await chrome.storage.sync.get(KEY);
-  return coerceSettings(stored?.[KEY]);
+  const [stored, secret] = await Promise.all([chrome.storage.sync.get(KEY), chrome.storage.local.get(SECRET)]);
+  return coerceSettings({ ...(stored?.[KEY] ?? {}), apiKey: secret?.[SECRET] });
 }
 
 export async function saveSettings(partial: Partial<Settings>): Promise<Settings> {
   const next = coerceSettings({ ...(await loadSettings()), ...partial });
-  await chrome.storage.sync.set({ [KEY]: next });
+  const { apiKey, ...synced } = next;
+  await Promise.all([chrome.storage.sync.set({ [KEY]: synced }), chrome.storage.local.set({ [SECRET]: apiKey })]);
   return next;
 }
 
 export function onSettingsChanged(handler: (settings: Settings) => void): void {
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'sync' || !changes[KEY]) return;
-    handler(coerceSettings(changes[KEY].newValue));
+    if ((area === 'sync' && changes[KEY]) || (area === 'local' && changes[SECRET])) void loadSettings().then(handler);
   });
 }
 
@@ -29,10 +34,15 @@ export function coerceSettings(input: unknown): Settings {
   const raw = (input ?? {}) as Partial<Record<keyof Settings, unknown>>;
   const url = typeof raw.ollamaUrl === 'string' && raw.ollamaUrl.trim() ? raw.ollamaUrl.trim() : DEFAULT_SETTINGS.ollamaUrl;
   const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : DEFAULT_SETTINGS.model;
+  const apiUrl = typeof raw.apiUrl === 'string' && /^https?:\/\//i.test(raw.apiUrl.trim()) ? raw.apiUrl.trim() : DEFAULT_SETTINGS.apiUrl;
 
   return {
+    provider: raw.provider === 'openai' ? 'openai' : 'ollama',
     ollamaUrl: url.replace(/\/+$/, ''),
+    apiUrl: apiUrl.replace(/\/+$/, ''),
+    apiKey: typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '',
     model,
+    personalContext: typeof raw.personalContext === 'string' ? raw.personalContext.trim().slice(0, 2000) : '',
     temperature: clampNumber(raw.temperature, 0, 2, DEFAULT_SETTINGS.temperature),
     numCtx: Math.round(clampNumber(raw.numCtx, 2048, 262144, DEFAULT_SETTINGS.numCtx)),
     reasoningEffort:
@@ -49,6 +59,7 @@ export function coerceSettings(input: unknown): Settings {
     // keep the prompt for exactly the people who asked for it to go.
     askBeforeRiskyActions: raw.askBeforeRiskyActions === true,
     bypassPermissions: raw.bypassPermissions === true,
+    suggestQuestions: typeof raw.suggestQuestions === 'boolean' ? raw.suggestQuestions : DEFAULT_SETTINGS.suggestQuestions,
   };
 }
 

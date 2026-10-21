@@ -67,6 +67,11 @@ export function humanizeStep(name: string, args: Record<string, unknown>, target
     case 'finish':
       return { title: 'Finishing up', verb: 'Finishing' };
     default:
+      // A connector tool arrives as app__tool, from lib/mcp.ts.
+      if (name.includes('__')) {
+        const [app, ...tool] = name.split('__');
+        return { title: `Using ${app} · ${tool.join('__').replace(/_/g, ' ')}`, verb: 'Using' };
+      }
       return { title: name, verb: 'Working' };
   }
 }

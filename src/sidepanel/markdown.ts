@@ -10,12 +10,16 @@
 export interface MarkdownOptions {
   /** When set, [m:ss] citations become buttons that call it with the offset in seconds. */
   onSeek?: (seconds: number) => void;
+  /** When set, a [[quoted phrase]] citation is a numbered button that calls it with the phrase. */
+  onCite?: (phrase: string) => void;
+  /** Numbers the [[phrase]] citations of one answer; set by renderMarkdown. */
+  cites?: { count: number };
 }
 
 export function renderMarkdown(target: HTMLElement, source: string, options: MarkdownOptions = {}): void {
   const doc = target.ownerDocument;
   const fragment = doc.createDocumentFragment();
-  renderBlocks(fragment, source.replace(/\r\n?/g, '\n').split('\n'), doc, options);
+  renderBlocks(fragment, source.replace(/\r\n?/g, '\n').split('\n'), doc, { ...options, cites: { count: 0 } });
   target.replaceChildren(fragment);
 }
 
@@ -233,6 +237,7 @@ const INLINE = new RegExp(
     /\[(\d{1,2}:\d{2}(?::\d{2})?)\]/.source, // 11 timestamp
     /<((?:https?:\/\/|mailto:)[^>\s]+)>/.source, // 12 autolink
     /(https?:\/\/[^\s<>()[\]]*[^\s<>()[\].,;:!?'"])/.source, // 13 bare URL
+    /\[\[([^[\]\n]{3,240})\]\]/.source, // 14 cited phrase
   ].join('|'),
   'g',
 );
@@ -273,6 +278,8 @@ function inline(parent: Node, text: string, doc: Document, options: InlineOption
       parent.appendChild(a ?? doc.createTextNode(options.inLink ? label : match[0]));
     } else if (match[11] !== undefined) {
       parent.appendChild(timestamp(match[11], doc, options));
+    } else if (match[14] !== undefined) {
+      parent.appendChild(citation(match[14], doc, options));
     } else {
       const url = (match[12] ?? match[13])!;
       const a = options.inLink ? null : link(url, doc);
@@ -298,6 +305,23 @@ function link(href: string, doc: Document): HTMLAnchorElement | null {
   a.rel = 'noopener noreferrer';
   a.title = url.href;
   return a;
+}
+
+/** A small numbered chip; with a handler it scrolls the page to the quoted passage. The phrase is its tooltip. */
+function citation(phrase: string, doc: Document, options: InlineOptions): Node {
+  if (options.inLink) return doc.createTextNode(`“${phrase}”`);
+  const n = options.cites ? ++options.cites.count : 1;
+  const onCite = options.onCite;
+  const chip = doc.createElement(onCite ? 'button' : 'span');
+  chip.className = 'cite';
+  chip.textContent = String(n);
+  chip.title = `“${phrase}”`;
+  if (onCite) {
+    (chip as HTMLButtonElement).type = 'button';
+    chip.setAttribute('aria-label', `Show source ${n} on the page: ${phrase}`);
+    chip.addEventListener('click', () => onCite(phrase));
+  }
+  return chip;
 }
 
 function timestamp(text: string, doc: Document, options: InlineOptions): Node {

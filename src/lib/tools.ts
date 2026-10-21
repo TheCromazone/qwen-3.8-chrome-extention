@@ -3,11 +3,23 @@ import type { ToolSchema } from './types.ts';
 
 export const FINISH_TOOL = 'finish';
 
-export function agentTools(canSee: boolean): ToolSchema[] {
+export function agentTools(canSee: boolean, canAsk = false): ToolSchema[] {
   const tools: ToolSchema[] = [
     tool('click', 'Click an element from the current observation, addressed by its number.', {
       ref: { type: 'integer', description: 'The element number, e.g. 12 for [12].' },
     }, ['ref']),
+
+    tool('hover', 'Move the mouse over an element without clicking, to open a menu or reveal text that only shows on hover. Give its number, or its visible text if it has none.', {
+      ref: { type: 'integer', description: 'The element number.' },
+      text: { type: 'string', description: 'Visible text, alt text or label of the element, when it has no number.' },
+    }),
+
+    tool('drag', 'Drag one element and drop it on another: sliders, sortable lists, drop zones. Give each by number, or by visible text if it has none.', {
+      ref: { type: 'integer', description: 'The number of the element to drag.' },
+      text: { type: 'string', description: 'Visible text of the element to drag, when it has no number.' },
+      to_ref: { type: 'integer', description: 'The number of the element to drop it on.' },
+      to_text: { type: 'string', description: 'Visible text of the element to drop it on, when it has no number.' },
+    }),
 
     tool('type_text', 'Type text into a text box or search field, optionally submitting it.', {
       ref: { type: 'integer', description: 'The element number of the text box.' },
@@ -38,9 +50,15 @@ export function agentTools(canSee: boolean): ToolSchema[] {
 
     tool('go_back', 'Go back to the previous page in this tab, like the browser Back button.', {}),
 
-    tool('open_tab', 'Open a URL in a new tab and switch to it.', {
+    tool('search_web', "Search the web with the user's default search engine, in the current tab.", {
+      query: { type: 'string', description: 'What to search for.' },
+    }, ['query']),
+
+    tool('open_tab', 'Open a URL in a new tab and switch to it. Use it when the task asks for separate tabs or you need to come back to the current page.', {
       url: { type: 'string', description: 'The full URL, including https://.' },
     }, ['url']),
+
+    tool('close_tab', 'Close the current tab, if this task opened it, and return to the tab before it.', {}),
 
     tool('list_tabs', 'List the open tabs in this window, with their numbers.', {}),
 
@@ -49,6 +67,20 @@ export function agentTools(canSee: boolean): ToolSchema[] {
     }, ['index']),
 
     tool('get_transcript', 'Read the transcript of the YouTube video in the current tab, with timestamps.', {}),
+
+    tool('control_media', "Play, pause, seek, mute or unmute the page's main video or audio.", {
+      action: { type: 'string', description: 'What to do.', enum: ['play', 'pause', 'seek', 'mute', 'unmute'] },
+      seconds: { type: 'integer', description: 'For seek: where to go, in seconds from the start (95 for 1:35).' },
+    }, ['action']),
+
+    tool('handle_dialog', 'Answer the alert, confirm or prompt dialog the page has open. Nothing on the page works until it is answered.', {
+      accept: { type: 'boolean', description: 'true presses OK, false presses Cancel.' },
+      text: { type: 'string', description: 'For a prompt dialog: the text to enter before pressing OK.' },
+    }, ['accept']),
+
+    tool('note', 'Write down a fact the final answer needs (a price, a name, a date) as soon as you find it. On a long task older pages are trimmed from what you can see; notes are kept.', {
+      text: { type: 'string', description: 'The fact, with where it came from.' },
+    }, ['text']),
 
     tool('observe', 'Re-read the current page. Use this after waiting, or when you think the page has changed.', {}),
 
@@ -72,6 +104,18 @@ export function agentTools(canSee: boolean): ToolSchema[] {
       tools.length - 1,
       0,
       tool('take_screenshot', 'Capture what the page looks like right now, for anything the text does not convey.', {}),
+    );
+  }
+  if (canAsk) {
+    tools.splice(
+      tools.length - 1,
+      0,
+      tool(
+        'ask_user',
+        'Ask the user a question and wait for the answer, then carry on with the task. Use it when the task is ambiguous or needs a choice only the user can make (which date, which size, which of several matches), not for anything you can find out yourself. Never ask for passwords, payment details or one-time codes.',
+        { question: { type: 'string', description: 'One short, specific question.' } },
+        ['question'],
+      ),
     );
   }
 

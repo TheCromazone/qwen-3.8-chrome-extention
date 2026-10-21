@@ -12,6 +12,7 @@ const watch = process.argv.includes('--watch');
 const entryPoints = {
   'background/service-worker': 'src/background/service-worker.ts',
   'sidepanel/main': 'src/sidepanel/main.ts',
+  'sidepanel/mic': 'src/sidepanel/mic.ts',
   'options/options': 'src/options/options.ts',
 };
 
@@ -25,6 +26,7 @@ async function copyStatic() {
   await cp(resolve(root, 'src/manifest.json'), resolve(outdir, 'manifest.json'));
   await cp(resolve(root, 'src/sidepanel/index.html'), resolve(outdir, 'sidepanel/index.html'));
   await cp(resolve(root, 'src/sidepanel/sidepanel.css'), resolve(outdir, 'sidepanel/sidepanel.css'));
+  await cp(resolve(root, 'src/sidepanel/mic.html'), resolve(outdir, 'sidepanel/mic.html'));
   await cp(resolve(root, 'src/options/index.html'), resolve(outdir, 'options/index.html'));
   await cp(resolve(root, 'src/options/options.css'), resolve(outdir, 'options/options.css'));
   await cp(resolve(root, 'icons'), resolve(outdir, 'icons'), { recursive: true });

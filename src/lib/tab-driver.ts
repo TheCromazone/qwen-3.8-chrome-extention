@@ -3,9 +3,10 @@
  * the service worker: an MV3 worker is torn down after ~30s idle, which would
  * kill a long agent run mid-step.
  */
-import type { ContentCommand, Focused, Located, PageAction, SettleResult } from '../content/page-agent.ts';
+import type { ContentCommand, Focused, Located, PageAction, SettleResult, Target } from '../content/page-agent.ts';
 import type { ActionResult } from '../content/actions.ts';
 import type { OverlayOp } from '../content/overlay.ts';
+import type { Region } from '../content/region.ts';
 import type { Observation, PageContext, TranscriptCue } from './types.ts';
 import { isBlockedUrl } from './safety.ts';
 
@@ -32,7 +33,11 @@ export async function ensureContentScript(tabId: number): Promise<void> {
     );
   }
 
-  const alive = await send<{ ok: boolean }>(tabId, { command: 'ping' }).catch(() => null);
+  const alive = await send<{ ok: boolean }>(tabId, { command: 'ping' }, 4000).catch((error: unknown) => {
+    // A script that is there but silent is a frozen page; injecting again would hang the same way.
+    if (error instanceof PageUnresponsive) throw error;
+    return null;
+  });
   if (alive?.ok) return;
 
   try {
@@ -45,8 +50,28 @@ export async function ensureContentScript(tabId: number): Promise<void> {
   }
 }
 
-async function send<T>(tabId: number, message: ContentCommand): Promise<T> {
-  const response = await chrome.tabs.sendMessage(tabId, message);
+/** The page took no messages: a JavaScript dialog is open, or its script is stuck. */
+export class PageUnresponsive extends TabError {}
+
+/**
+ * One message to the content script. A page showing alert() or confirm() runs
+ * no script until the dialog is answered, so without a deadline the step would
+ * wait forever. Region selection waits on the user and has none.
+ */
+async function send<T>(tabId: number, message: ContentCommand, timeoutMs = message.command === 'region' ? 0 : 30000): Promise<T> {
+  const reply = chrome.tabs.sendMessage(tabId, message);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const response = timeoutMs
+    ? await Promise.race([
+        reply,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new PageUnresponsive(`The page stopped responding for ${Math.round(timeoutMs / 1000)}s; it may be showing a dialog or be busy.`)),
+            timeoutMs,
+          );
+        }),
+      ]).finally(() => clearTimeout(timer))
+    : await reply;
   if (response && typeof response === 'object' && 'error' in response) {
     throw new TabError(String((response as { error: unknown }).error));
   }
@@ -74,10 +99,26 @@ export async function performAction(tabId: number, action: PageAction): Promise<
   return send<ActionResult>(tabId, { command: 'act', action });
 }
 
-/** Scrolls an element into view and reports where it is, for debugger input. */
-export async function locateElement(tabId: number, ref: number, focus = false): Promise<Located> {
+/** Scrolls an element into view and reports where it is, for debugger input. A number is a ref. */
+export async function locateElement(tabId: number, target: number | Target, focus = false, scroll = true): Promise<Located> {
   await ensureContentScript(tabId);
-  return send<Located>(tabId, { command: 'locate', ref, focus });
+  return send<Located>(tabId, { command: 'locate', target: typeof target === 'number' ? { ref: target } : target, focus, scroll });
+}
+
+/** Closes a tab the task opened. */
+export async function closeTab(tabId: number): Promise<void> {
+  await chrome.tabs.remove(tabId);
+}
+
+/**
+ * Searches with the user's own default search engine, in this tab, and
+ * returns where that landed: the engine is the user's choice, so its host is
+ * one the task may use.
+ */
+export async function searchWeb(tabId: number, text: string): Promise<string | undefined> {
+  await chrome.search.query({ text, tabId });
+  await waitForLoad(tabId);
+  return (await chrome.tabs.get(tabId)).url;
 }
 
 /** The element that has focus, which is where a key press lands. */
@@ -101,6 +142,50 @@ export async function seekVideo(tabId: number, seconds: number): Promise<void> {
   await ensureContentScript(tabId);
   await send(tabId, { command: 'seek', seconds });
   await chrome.tabs.update(tabId, { active: true });
+}
+
+/** Scrolls the tab to a phrase an answer cited, highlights it, and brings the tab forward. */
+export async function highlightOnPage(tabId: number, phrase: string): Promise<{ ok: boolean; detail: string }> {
+  await ensureContentScript(tabId);
+  await chrome.tabs.update(tabId, { active: true });
+  return send<{ ok: boolean; detail: string }>(tabId, { command: 'highlight', text: phrase });
+}
+
+/**
+ * Lets the user drag over part of the page, then returns that part as a base64
+ * JPEG, or null if they pressed Escape. The capture is of the visible tab, so
+ * the rectangle is scaled from CSS pixels to the image's own pixels.
+ */
+export async function captureRegion(tabId: number): Promise<string | null> {
+  await ensureContentScript(tabId);
+  const tab = await chrome.tabs.update(tabId, { active: true });
+  const { region } = await send<{ region: Region | null }>(tabId, { command: 'region' });
+  if (!region || tab?.windowId === undefined) return null;
+  const shot = await captureScreenshot(tab.windowId, 'png');
+  const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${shot}`)).blob());
+  const scale = bitmap.width / region.viewportWidth;
+  const width = Math.max(1, Math.round(region.width * scale));
+  const height = Math.max(1, Math.round(region.height * scale));
+  const canvas = new OffscreenCanvas(width, height);
+  canvas.getContext('2d')!.drawImage(bitmap, Math.round(region.x * scale), Math.round(region.y * scale), width, height, 0, 0, width, height);
+  return blobToBase64(await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 }));
+}
+
+/** Any image the browser can decode, re-encoded as JPEG base64 for the model: a page image, a paste, a drop. */
+export async function imageToBase64(source: Blob | string, maxSide = 1600): Promise<string> {
+  const blob = typeof source === 'string' ? await (await fetch(source)).blob() : source;
+  const bitmap = await createImageBitmap(blob);
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return blobToBase64(await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 }));
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
 }
 
 export async function readTranscript(tabId: number): Promise<TranscriptCue[] | null> {

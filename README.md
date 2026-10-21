@@ -43,6 +43,17 @@ A task started from a new tab opens whichever site the model picks. Started on a
 page, it stays on that site plus any you named in the task ("compare this with
 the same boot on amazon.com"). Any other site the model wants to visit is put to
 you first, unless the page suggested it, in which case it is refused outright.
+A search engine's results page is the exception: its links answer the agent's
+own query, so opening a result is put to you like the agent's own choice.
+
+Besides clicking and typing, the agent can hover (menus and text that only show
+under the mouse), drag (sliders, sortable lists, drop zones), answer a page's
+alert or confirm dialog, play, pause or seek the page's video, search the web
+with your default search engine, open and close its own tabs, and write notes
+as it goes, so a long task that visits many pages still has every fact when
+older pages are trimmed from its context. When a task is ambiguous it asks you
+in the chat and carries on with your answer, rather than guessing or stopping;
+type the answer in the composer.
 
 Ask mode also knows about your other tabs: ask "which of my open tabs is the
 better deal" and it reads each one and answers with the contents attributed to
@@ -58,7 +69,55 @@ overflow.
 
 Right-click a selection for **Ask Qwen about "…"**, or a page for **Summarize
 this page with Qwen**. These always run as questions: selected text is page
-content, and it must not be able to start a task.
+content, and it must not be able to start a task. Right-click an image for
+**Ask Qwen about this image** to attach it to the composer, or type
+`q <anything>` in the address bar to send it to the panel.
+
+## Everything Gemini in Chrome does, locally
+
+The feature list comes from Chrome itself: Gemini in Chrome is Chrome's
+built-in "glic" WebUI, and its host bundle in Chrome 155's `resources.pak` was
+unpacked and analysed with [REA](https://rea.tools/). The method-by-method
+comparison is in
+[docs/superpowers/specs/2026-10-14-gemini-in-chrome-155-parity.md](docs/superpowers/specs/2026-10-14-gemini-in-chrome-155-parity.md).
+
+- **Models.** Pick any model your server has from the menu under the composer.
+  A model that thinks gets a Fast / Balanced / Deep switch beside it. Besides
+  Ollama, the extension talks to any OpenAI-compatible server — LM Studio,
+  llama.cpp, vLLM, Jan, or a hosted one like OpenRouter — set in settings.
+- **Skills.** Type `/` for saved prompts: Summarize, Key takeaways, Explain
+  simply, Translate, Draft a reply, Compare tabs, Fact check, Key moments.
+  `/translate Spanish` fills the skill's `{input}`. Any answer has **Save as
+  skill** under it; edit them all in settings. A skill can be a task too
+  ("/cheapest-flight Lisbon in May").
+- **@ to share tabs.** Type `@` and pick open tabs: they show as chips and are
+  read in full with every question until you remove them, the way Gemini pins
+  tabs.
+- **@ apps.** `@Gmail`, `@Calendar`, `@Drive`, `@Docs`, `@Sheets`, `@Keep`,
+  `@Tasks`, `@Maps`, `@Flights`, `@Hotels`, `@YouTube`, `@YouTubeMusic`,
+  `@Photos`, `@Messages`, `@Spotify`, `@WhatsApp`, `@GitHub`. The task opens
+  the app in a new tab and works it with your own sign-in, fenced to that app.
+  Gemini's app connections run on Google's servers; these run in your browser.
+- **Connectors.** Any MCP server over Streamable HTTP (Notion, Linear, GitHub,
+  Zapier, Composio, or your own) can be added in settings with its URL and a
+  token header. Mention it as `@Name` in a task and the agent gets its tools.
+  Tools that do not declare themselves read-only ask before they run.
+- **Suggestions.** An empty chat offers questions for the page in front of
+  you: instant ones from the page type, then three the model writes for this
+  page. Those run as questions only, never as tasks, because they came from
+  page text.
+- **Citations.** Answers mark the passage they rely on with a small numbered
+  chip. Click it and the page scrolls to the passage and highlights it.
+- **Voice.** The microphone uses Chrome's on-device speech recognition only;
+  where Chrome cannot do it on-device, voice input stays off rather than send
+  audio away. A spoken question's answer is read back; any answer has Listen.
+- **Look at part of the page.** The corner-brackets button lets you drag over
+  an area (or click for the whole page) and ask about it. Pasting an image into
+  the composer attaches it too.
+- **History.** The clock in the header lists recent chats; open one to carry
+  on where it left off.
+- **About you.** Tell it where you live, which airport you use, how you like
+  replies, in settings. That and today's date go with every request.
 
 ## Requirements
 
@@ -190,7 +249,12 @@ Three rules are enforced in code and cannot be switched off:
   because a confirmation that pops up mid-task with a destination the page
   supplied is exactly how prompt injection succeeds in practice — people click
   Allow. A site the model came up with on its own is asked about, with a card
-  that names the host and reminds you to think before continuing.
+  that names the host and reminds you to think before continuing. Results on a
+  search engine's page (Google, Bing, DuckDuckGo, Brave, Yahoo, Ecosia,
+  Startpage, Kagi) count as the model's own choice and are asked about, since
+  the engine picked them for the agent's query; `search_web` lands on your own
+  default engine, which needs no card. A site you name in answer to one of the
+  agent's questions joins the task as if you had named it in the task.
 - **Password and payment fields are never filled.** Whatever the model was told,
   by you or by the page. The run ends there and asks you to sign in yourself.
   This is checked against the live field in the page as well as in the agent,
@@ -201,6 +265,7 @@ Three rules are enforced in code and cannot be switched off:
 And one that can ask, if you turn it on in settings: clicking something that
 reads as a purchase, a send, a delete, or a confirmation, or submitting a form
 that is not a search, waits for you — with silence counting as no after a minute.
+Pressing OK on a page's confirm dialog is judged by the dialog's text the same way.
 Pressing Enter in a field counts as submitting it, and Enter or Space on a
 button counts as clicking it, so a key press cannot get round the question.
 
@@ -259,20 +324,25 @@ The behaviour against the real model still has to be checked by hand.
 if you want to change the icon.
 
 There is a QA gauntlet on the `qa/ask-gemini-gauntlet` branch that drives the
-built extension through mocked pages against a scripted model. Its test bridge
+built extension through mocked pages against a scripted model, and
+`scripts/live.js` there runs the real model on real public sites (Wikipedia,
+Hacker News, DuckDuckGo, the-internet.herokuapp.com): hover, drag, dialogs,
+frames, multi-page and multi-tab research, and a question put to the user. Its test bridge
 (`window.__qwenGauntlet`) only exists when `chrome.storage.local` contains
 `{ gauntlet: true }`; in ordinary use it is not defined.
 
 ## How it works
 
 ```
-side panel  ──  agent loop, page questions, all Ollama calls
+side panel  ──  agent loop, page questions, all model calls, skills, history, voice
      │
      ├── chrome.scripting ──▶ content script ──  text extraction, element index,
-     │                                            actions, YouTube transcripts
-     └── fetch ─────────────▶ Ollama (localhost:11434)
+     │                                            actions, YouTube transcripts,
+     │                                            citation highlight, area select
+     ├── fetch ─────────────▶ Ollama (localhost:11434) or an OpenAI-compatible /v1 server
+     └── fetch ─────────────▶ MCP connectors (Streamable HTTP), only for @Name tasks
 
-service worker  ──  opens the side panel, right-click entries, toolbar badge.
+service worker  ──  opens the side panel, right-click entries, address-bar keyword, toolbar badge.
 ```
 
 A few decisions worth explaining:
@@ -339,3 +409,21 @@ model reports image support, and only when the model asks for one.
 - Content inside cross-origin iframes, and inside closed shadow roots, is not
   visible to the extractor. Open shadow roots (most web components) are, and so
   is the text of a same-origin iframe, though the agent cannot click inside one.
+- Hover and drag are trusted input through the debugger. Without it (another
+  debugger holds the tab), they fall back to page-script events, which script
+  listeners see but CSS `:hover` effects do not.
+- From Gemini's overlay tools, not built yet: translating the page in place,
+  bookmarks, Forward, Reload and fullscreen.
+- Parts of Gemini in Chrome left out on purpose: reading one-time codes from
+  Gmail and filling forms from Chrome's autofill data (both hand the model
+  personal data from Chrome's stores), several tasks running at once, a
+  floating panel window, an OS-wide hotkey, location, and the feedback journal.
+- `@App` tasks drive the app's website, so they are as fast as the agent, not
+  as fast as Gemini's server-side integrations, and they stop at a sign-in page
+  for you to sign in.
+- Connectors speak MCP's Streamable HTTP transport with header tokens. A server
+  that only offers OAuth sign-in, or only runs over stdio, needs a local bridge
+  (for example `npx mcp-remote` or `supergateway`).
+- An OpenAI-compatible server does not say what a model can do, so the
+  extension assumes tool calling and vision there; turn screenshots off in
+  settings for a text-only model.

@@ -132,6 +132,24 @@ export function isHostAllowed(url: string, allowed: Iterable<string>): boolean {
   return false;
 }
 
+/**
+ * A web search engine's results page. Its links are the engine's answer to a
+ * query the agent typed, not destinations a site author planted, so opening
+ * one is the agent's own choice of site and goes to the user like any other.
+ */
+export function isSearchResultsPage(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const { hostname, pathname, searchParams } = new URL(url);
+    const host = normalizeHost(hostname);
+    // ponytail: the engines people actually use; add one when a task needs it.
+    const engine = /^(google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})|bing\.com|duckduckgo\.com|html\.duckduckgo\.com|search\.brave\.com|search\.yahoo\.com|ecosia\.org|startpage\.com|kagi\.com)$/;
+    return engine.test(host) && (searchParams.has('q') || searchParams.has('p') || /^\/(search|html)/.test(pathname));
+  } catch {
+    return false;
+  }
+}
+
 /** URLs the agent is never allowed to drive, confirmation or not. */
 export function isBlockedUrl(url: string): boolean {
   return /^(chrome|chrome-extension|devtools|about|file|view-source|edge|brave):/i.test(url.trim());

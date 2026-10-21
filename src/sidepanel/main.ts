@@ -11,16 +11,24 @@
  * above the composer names that tab and jumps to it.
  */
 import { CONFIRM_TIMEOUT_MS, runAgent, type AgentResult } from '../lib/agent.ts';
+import { parseMentions, type App } from '../lib/apps.ts';
 import { askAboutPage, type AskResult } from '../lib/ask.ts';
+import { createClient } from '../lib/client.ts';
 import { humanizeStep } from '../lib/humanize.ts';
-import { OllamaClient, OllamaError } from '../lib/ollama.ts';
+import { loadConnectors, loadToolset, type Connector } from '../lib/mcp.ts';
+import { OllamaError } from '../lib/ollama.ts';
 import { decideMode } from '../lib/route.ts';
-import { loadSettings, onSettingsChanged } from '../lib/settings.ts';
-import { activeTab, overlay, seekVideo } from '../lib/tab-driver.ts';
-import type { AgentStep, ConfirmationKind, ModelCapabilities, RunMode, Settings } from '../lib/types.ts';
+import { loadSettings, onSettingsChanged, saveSettings } from '../lib/settings.ts';
+import { commandOf, expandSkillCommand, loadSkills, saveSkills, skillFromPrompt, type Skill } from '../lib/skills.ts';
+import { modelSuggestions, pageSuggestions } from '../lib/suggestions.ts';
+import { activeTab, captureRegion, highlightOnPage, imageToBase64, listTabs, openTab, overlay, readPage, seekVideo } from '../lib/tab-driver.ts';
+import type { AgentStep, ConfirmationKind, ModelCapabilities, ReasoningEffort, RunMode, Settings } from '../lib/types.ts';
 import { isYouTubeWatchPage } from '../content/youtube.ts';
 import { installTestBridge, journalEntryFor, toJournal, type Confirmation } from './bridge.ts';
+import { chatTitle, deleteChat, loadChats, saveChat, type Chat } from './chats.ts';
+import { Composer } from './composer.ts';
 import { renderMarkdown, type MarkdownOptions } from './markdown.ts';
+import { speak, startDictation, stopSpeaking, type Dictation } from './voice.ts';
 
 const el = <T extends HTMLElement>(id: string): T => {
   const node = document.getElementById(id);
@@ -60,12 +68,50 @@ const ui = {
   sharing: el<HTMLButtonElement>('sharing'),
   sharingText: el<HTMLSpanElement>('sharing-text'),
   bypassNote: el<HTMLSpanElement>('bypass-note'),
+  openHistory: el<HTMLButtonElement>('open-history'),
+  historyPanel: el<HTMLDivElement>('history'),
+  historyList: el<HTMLDivElement>('history-list'),
+  suggestions: el<HTMLDivElement>('suggestions'),
+  mic: el<HTMLButtonElement>('mic'),
+  region: el<HTMLButtonElement>('region'),
+  modelPick: el<HTMLSelectElement>('model-pick'),
+  effortPick: el<HTMLSelectElement>('effort-pick'),
 };
 
 let settings: Settings = await loadSettings();
 let capabilities: ModelCapabilities | null = null;
 let controller: AbortController | null = null;
 const history: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+let skills: Skill[] = await loadSkills().catch(() => [] as Skill[]);
+let connectors: Connector[] = await loadConnectors().catch(() => [] as Connector[]);
+/** This conversation's id and title in the saved chats. */
+let chatId = newChatId();
+let chatTitleText = '';
+/** The page-suggestions request in flight, cancelled when a run starts. */
+let suggestAbort: AbortController | null = null;
+/** Set when the message was spoken, so the answer is read back. */
+let spoken = false;
+
+function newChatId(): string {
+  return `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+const composer = new Composer(
+  { input: ui.input, picker: el('picker'), pins: el('pins'), attachments: el('attachments') },
+  {
+    skills: () => skills,
+    connectors: () => connectors.filter((c) => c.enabled).map((c) => c.name),
+    tabs: () => listTabs(),
+    manageSkills: () => void chrome.tabs.create({ url: chrome.runtime.getURL('options/index.html#skills') }),
+    notice: (text) => setStatus(text),
+  },
+);
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes.skills) void loadSkills().then((next) => (skills = next, void refreshSuggestions()));
+  if (changes.connectors) void loadConnectors().then((next) => (connectors = next));
+});
 /** The tab a task is running in, so the chip can name it and the badge can mark it. */
 let runTab: { id: number; windowId: number | undefined; title: string } | null = null;
 /** What Retry re-runs after an error. */
@@ -155,27 +201,56 @@ function addMessage(role: 'user' | 'assistant' | 'error', text = ''): HTMLDivEle
   return node;
 }
 
-/** A finished answer, with a Copy button under it. */
-function finishAnswer(node: HTMLElement, text: string, options: MarkdownOptions = {}): void {
+function textButton(label: string, onClick: (button: HTMLButtonElement) => void): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'text-button';
+  button.textContent = label;
+  button.addEventListener('click', () => onClick(button));
+  return button;
+}
+
+/** A finished answer, with Copy, Listen and (given the prompt that led to it) Save as skill under it. */
+function finishAnswer(node: HTMLElement, text: string, options: MarkdownOptions = {}, prompt?: string): void {
   renderMarkdown(node, text, options);
   const bar = document.createElement('div');
   bar.className = 'msg-actions';
-  const copy = document.createElement('button');
-  copy.type = 'button';
-  copy.className = 'text-button';
-  copy.textContent = 'Copy';
-  copy.addEventListener('click', () => {
-    navigator.clipboard.writeText(text).then(
+  const copy = textButton('Copy', (button) => {
+    navigator.clipboard.writeText(text.replace(/\s*\[\[[^\]]*\]\]/g, '')).then(
       () => {
-        copy.textContent = 'Copied';
-        setTimeout(() => (copy.textContent = 'Copy'), 1500);
+        button.textContent = 'Copied';
+        setTimeout(() => (button.textContent = 'Copy'), 1500);
       },
-      () => (copy.textContent = 'Could not copy'),
+      () => (button.textContent = 'Could not copy'),
     );
   });
-  bar.append(copy);
+  const listen = textButton('Listen', (button) => {
+    if (button.textContent === 'Stop') {
+      stopSpeaking();
+      button.textContent = 'Listen';
+      return;
+    }
+    button.textContent = 'Stop';
+    speak(text, () => (button.textContent = 'Listen'));
+  });
+  bar.append(copy, listen);
+  if (prompt && !prompt.startsWith('/')) {
+    bar.append(
+      textButton('Save as skill', (button) => {
+        const skill = skillFromPrompt(prompt, skills);
+        skills = [...skills, skill];
+        void saveSkills(skills);
+        button.textContent = `Saved as /${commandOf(skill)}`;
+        button.disabled = true;
+      }),
+    );
+  }
   node.after(bar);
   scrollToEnd();
+  if (spoken) {
+    listen.textContent = 'Stop';
+    speak(text, () => (listen.textContent = 'Listen'));
+  }
 }
 
 /**
@@ -585,6 +660,56 @@ function confirmPlan(plan: string): Promise<boolean> {
 ui.planStart.addEventListener('click', () => answerPlan?.(true));
 ui.planCancel.addEventListener('click', () => answerPlan?.(false));
 
+/* --------------------------------------------------------- agent questions */
+
+interface PendingQuestion {
+  id: string;
+  question: string;
+  resolve: (answer: string | null) => void;
+}
+
+/** A question the running task put to the user; while set, the composer answers it. */
+let question: PendingQuestion | null = null;
+/** Longer than a confirmation: the user may have stepped away from a long task. */
+const QUESTION_TIMEOUT_MS = 5 * 60_000;
+const INPUT_PLACEHOLDER = ui.input.placeholder;
+
+function askUser(text: string): Promise<string | null> {
+  addMessage('assistant', text).classList.add('question');
+  ui.input.disabled = false;
+  ui.send.disabled = false;
+  ui.input.placeholder = 'Answer the question to carry on…';
+  ui.input.focus();
+  postStatus('waiting');
+  setStatus('Waiting for your answer…');
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => question?.resolve(null), QUESTION_TIMEOUT_MS);
+    question = {
+      id: `q${++confirmSeq}`,
+      question: text,
+      resolve: (answer) => {
+        clearTimeout(timer);
+        question = null;
+        ui.input.placeholder = INPUT_PLACEHOLDER;
+        if (controller) {
+          ui.input.disabled = true;
+          ui.send.disabled = true;
+          postStatus('running');
+          setStatus('Working…');
+        }
+        resolve(answer);
+      },
+    };
+  });
+}
+
+function answerQuestion(text: string): void {
+  if (!question) return;
+  addMessage('user', text);
+  ui.input.value = '';
+  question.resolve(text);
+}
+
 let takeoverRequested = false;
 let answerPause: ((decision: 'continue' | 'stop') => void) | null = null;
 
@@ -655,21 +780,61 @@ ui.sharing.addEventListener('click', () => {
   if (runTab.windowId !== undefined) void chrome.windows.update(runTab.windowId, { focused: true }).catch(() => undefined);
 });
 
-chrome.tabs.onActivated?.addListener(() => void refreshSharing());
+/** Suggestions follow the tab, once it has settled on a page. */
+let suggestTimer: ReturnType<typeof setTimeout> | undefined;
+function suggestSoon(): void {
+  clearTimeout(suggestTimer);
+  suggestTimer = setTimeout(() => void refreshSuggestions(), 700);
+}
+
+chrome.tabs.onActivated?.addListener(() => {
+  void refreshSharing();
+  suggestSoon();
+});
 chrome.tabs.onUpdated?.addListener((id, info) => {
   if (runTab && id === runTab.id && info.title) {
     runTab.title = info.title.replace(/^✦ /, '');
   }
   if (info.title || info.status === 'complete') void refreshSharing();
+  if (info.status === 'complete') suggestSoon();
 });
 
 /* -------------------------------------------------------------- capabilities */
 
+/**
+ * The model menu, like Gemini's: every model the server has, with the current
+ * one selected. Choosing one saves it, which re-probes and warms it.
+ */
+async function refreshModelPicker(): Promise<void> {
+  const models = await createClient(settings).listModels().catch(() => []);
+  const names = models.map((m) => m.name);
+  if (!names.includes(settings.model)) names.unshift(settings.model);
+  ui.modelPick.replaceChildren(
+    ...names.map((name) => {
+      const option = document.createElement('option');
+      option.value = name;
+      option.textContent = name;
+      return option;
+    }),
+  );
+  ui.modelPick.value = settings.model;
+  ui.modelPick.title = `Model: ${settings.model}`;
+}
+
+ui.modelPick.addEventListener('change', () => {
+  if (ui.modelPick.value && ui.modelPick.value !== settings.model) void saveSettings({ model: ui.modelPick.value });
+});
+ui.effortPick.addEventListener('change', () => void saveSettings({ reasoningEffort: ui.effortPick.value as ReasoningEffort }));
+
 async function probeCapabilities(): Promise<void> {
   setStatus(`Checking ${settings.model}…`);
+  void refreshModelPicker();
+  ui.effortPick.value = settings.reasoningEffort;
   try {
-    const client = new OllamaClient(settings.ollamaUrl);
+    const client = createClient(settings);
     capabilities = await client.capabilities(settings.model);
+    // Speed against depth, Gemini's Fast / Thinking switch, for a model that thinks.
+    ui.effortPick.hidden = !capabilities.thinking;
     const can = [
       capabilities.vision ? 'images' : null,
       capabilities.tools ? 'tools' : null,
@@ -716,14 +881,30 @@ interface RunOpts {
   plan?: boolean;
 }
 
-async function runAsk(question: string): Promise<RunOutcome> {
+/** What the composer held when the message was sent, plus what the message mentioned. */
+interface RunExtras {
+  /** What the user typed, when a skill expanded it: offered for Save as skill only when it was not a skill already. */
+  typed: string;
+  images: string[];
+  pinned: Array<{ id: number; title: string }>;
+  apps: App[];
+  connectorNames: string[];
+}
+
+async function runAsk(question: string, extras: RunExtras): Promise<RunOutcome> {
   const tab = await activeTab();
   const answer = addMessage('assistant');
   const thinking = thinkingBlock(answer);
-  // On a YouTube video a cited [m:ss] plays it from there.
-  const options: MarkdownOptions = isYouTubeWatchPage(tab.url ?? '')
-    ? { onSeek: (seconds) => void seekVideo(tab.id!, seconds).catch(() => undefined) }
-    : {};
+  const options: MarkdownOptions = {
+    // A cited [[phrase]] scrolls the page to it and highlights it.
+    onCite: (phrase) =>
+      void highlightOnPage(tab.id!, phrase).then(
+        (found) => !found.ok && setStatus(found.detail),
+        () => setStatus('That page can no longer be reached.'),
+      ),
+    // On a YouTube video a cited [m:ss] plays it from there.
+    ...(isYouTubeWatchPage(tab.url ?? '') ? { onSeek: (seconds: number) => void seekVideo(tab.id!, seconds).catch(() => undefined) } : {}),
+  };
   let streamed = '';
   let thought = '';
   let frame = 0;
@@ -740,7 +921,16 @@ async function runAsk(question: string): Promise<RunOutcome> {
   const responded = slowModelHint();
   try {
     result = await askAboutPage(
-      { question, tabId: tab.id!, settings, capabilities, history: [...history], signal: controller!.signal },
+      {
+        question,
+        tabId: tab.id!,
+        settings,
+        capabilities,
+        history: [...history],
+        signal: controller!.signal,
+        pinnedTabIds: extras.pinned.map((p) => p.id),
+        images: extras.images,
+      },
       (token, kind) => {
         responded();
         if (kind === 'thinking') {
@@ -762,7 +952,7 @@ async function runAsk(question: string): Promise<RunOutcome> {
     if (streamed) renderMarkdown(answer, streamed, options);
   }
 
-  finishAnswer(answer, result.answer || streamed || '(no answer)', options);
+  finishAnswer(answer, result.answer || streamed || '(no answer)', options, extras.typed);
   history.push({ role: 'user', content: question }, { role: 'assistant', content: result.answer });
 
   const notes = [
@@ -770,14 +960,16 @@ async function runAsk(question: string): Promise<RunOutcome> {
     result.context.truncated ? 'truncated' : null,
     result.context.selection ? 'used your selection' : null,
     result.context.transcript?.length ? `${result.context.transcript.length} transcript cues` : null,
-    result.screenshot ? 'screenshot sent' : null,
+    extras.images.length ? `${extras.images.length} image${extras.images.length === 1 ? '' : 's'} sent` : result.screenshot ? 'screenshot sent' : null,
   ].filter(Boolean);
   ui.contextNote.textContent = notes.join(' · ');
   return { answer: result.answer };
 }
 
-async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
-  const tab = await activeTab();
+async function runAgentTask(task: string, opts: RunOpts, extras: RunExtras): Promise<RunOutcome> {
+  // An @App task starts in a new tab on the app, with the user's own sign-in.
+  const app = extras.apps[0];
+  const tab = app ? await openTab(app.home) : await activeTab();
   runTab = { id: tab.id!, windowId: tab.windowId, title: tab.title ?? tab.url ?? 'this tab' };
   void refreshSharing();
   startRunView(task);
@@ -787,18 +979,32 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
   if (!showPlan) badge('Task started', 'started');
   // Until the model's first reply (the plan, or the first step), a slow start is explained.
   const responded = slowModelHint();
+
+  // Connector tools only for a task that names the connector: every server's
+  // whole tool list on every step would crowd the context for nothing.
+  const wanted = connectors.filter((c) => c.enabled && extras.connectorNames.includes(c.name));
+  const tools = wanted.length ? await loadToolset(wanted, controller!.signal) : undefined;
+  for (const problem of tools?.errors ?? []) note(`Connector unavailable: ${problem}`, 'refused');
+
+  // Shared tabs are the user's to hand over, so their sites join the task's.
+  const shared = extras.pinned.length
+    ? `\n\nThe user shared these tabs with this task; reach them with list_tabs and switch_tab:\n${extras.pinned.map((p) => `- ${p.title}`).join('\n')}`
+    : '';
+  const sharedUrls = (await Promise.all(extras.pinned.map((p) => chrome.tabs.get(p.id).catch(() => null)))).map((t) => t?.url ?? '').filter(Boolean);
+  const where = app ? `\n\n(${app.name} is open in this tab, with the user's own sign-in.)` : '';
   try {
     const result = await runAgent(
       {
-        task,
+        task: `${task}${where}${shared}`,
         tabId: tab.id!,
         settings,
         capabilities,
         signal: controller!.signal,
-        allowOrigins: opts.allowOrigins,
+        allowOrigins: [...(opts.allowOrigins ?? []), ...(app?.hosts ?? []), ...sharedUrls],
         plan: showPlan,
         inputMode: 'debugger',
         history: [...history],
+        toolset: tools,
       },
       {
         onStep: (step) => {
@@ -814,10 +1020,11 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
         requestConfirmation,
         confirmPlan,
         checkpoint,
+        askUser,
       },
     );
 
-    if (result.succeeded) finishAnswer(addMessage('assistant'), result.summary);
+    if (result.succeeded) finishAnswer(addMessage('assistant'), result.summary, {}, extras.typed);
     else addMessage('error', result.summary);
     // A task is part of the chat: "what did it cost?" or "book it" next refers to it.
     history.push({ role: 'user', content: task }, { role: 'assistant', content: result.summary });
@@ -836,21 +1043,57 @@ async function runAgentTask(task: string, opts: RunOpts): Promise<RunOutcome> {
   }
 }
 
+/** The user's message bubble, with any attached images under the text. */
+function addUserMessage(text: string, images: string[]): void {
+  const node = addMessage('user', text);
+  if (!images.length) return;
+  const row = document.createElement('div');
+  row.className = 'attachments';
+  for (const b64 of images) {
+    const thumb = document.createElement('span');
+    thumb.className = 'thumb';
+    const img = document.createElement('img');
+    img.src = `data:image/jpeg;base64,${b64}`;
+    img.alt = 'Attached image';
+    thumb.append(img);
+    row.append(thumb);
+  }
+  node.append(row);
+}
+
 /** One entry point for the form and for the test bridge. 'auto' lets the router decide. */
 async function run(text: string, runMode: RunMode | 'auto', opts: RunOpts = {}): Promise<RunOutcome> {
   if (controller) throw new Error('A run is already in progress.');
+  suggestAbort?.abort();
+  stopSpeaking();
+
+  // A skill command runs its prompt; the chat shows what was typed.
+  const prompt = expandSkillCommand(text, skills)?.prompt ?? text;
+  const enabled = connectors.filter((c) => c.enabled).map((c) => c.name);
+  const mentions = parseMentions(prompt, enabled);
+  const extras: RunExtras = {
+    typed: text,
+    images: composer.attachedImages(),
+    pinned: composer.pinnedTabs(),
+    apps: mentions.apps,
+    connectorNames: mentions.connectors,
+  };
+  composer.clearAttachments();
+  if (!history.length) chatTitleText = chatTitle(text);
 
   ui.input.value = '';
   hideError();
-  addMessage('user', text);
+  addUserMessage(text, extras.images);
   controller = new AbortController();
   setRunning(true);
   setStatus(runMode === 'auto' ? 'Deciding…' : runMode === 'ask' ? 'Reading the page…' : 'Working…');
 
+  // An image is asked about, and an app or connector is worked with: neither needs the router.
+  const forced: RunMode | null = extras.images.length ? 'ask' : extras.apps.length || extras.connectorNames.length ? 'agent' : null;
   let mode: RunMode;
   try {
     if (!capabilities) await probeCapabilities();
-    mode = runMode === 'auto' ? await decideMode(text, settings, capabilities, controller.signal, lastRequest ?? undefined) : runMode;
+    mode = runMode === 'auto' ? forced ?? (await decideMode(prompt, settings, capabilities, controller.signal, lastRequest ?? undefined)) : runMode;
   } catch (error) {
     controller = null;
     setRunning(false);
@@ -858,8 +1101,9 @@ async function run(text: string, runMode: RunMode | 'auto', opts: RunOpts = {}):
     throw error;
   }
   if (runMode === 'auto') {
-    const where = (await activeTab().catch(() => null))?.title;
-    addRoute(mode === 'ask' ? 'Answering from this page' : `Running as a task${where ? ` in "${where}"` : ''}`);
+    const where = extras.apps[0]?.name ?? (await activeTab().catch(() => null))?.title;
+    const using = extras.connectorNames.length ? ` with ${extras.connectorNames.join(', ')}` : '';
+    addRoute(mode === 'ask' ? `Answering from this page${extras.pinned.length ? ` and ${extras.pinned.length} shared tab${extras.pinned.length === 1 ? '' : 's'}` : ''}` : `Running as a task${where ? ` in "${where}"` : ''}${using}`);
   }
   lastRequest = { text, mode };
   setRunning(true, mode === 'agent');
@@ -867,9 +1111,10 @@ async function run(text: string, runMode: RunMode | 'auto', opts: RunOpts = {}):
   startJournal(text, mode);
 
   try {
-    const outcome = mode === 'ask' ? await runAsk(text) : await runAgentTask(text, opts);
+    const outcome = mode === 'ask' ? await runAsk(prompt, extras) : await runAgentTask(prompt, opts, extras);
     finishJournal(outcome.answer);
     setStatus('');
+    void saveChat({ id: chatId, title: chatTitleText, at: Date.now(), turns: [...history] });
     return outcome;
   } catch (error) {
     const message = describeError(error);
@@ -884,6 +1129,7 @@ async function run(text: string, runMode: RunMode | 'auto', opts: RunOpts = {}):
   } finally {
     controller = null;
     takeoverRequested = false;
+    spoken = false;
     setRunning(false);
     ui.input.focus();
   }
@@ -894,6 +1140,10 @@ async function run(text: string, runMode: RunMode | 'auto', opts: RunOpts = {}):
 ui.composer.addEventListener('submit', (event) => {
   event.preventDefault();
   const text = ui.input.value.trim();
+  if (question) {
+    if (text) answerQuestion(text);
+    return;
+  }
   if (!text || controller) return;
   run(text, 'auto').catch(() => {
     /* already shown in the error banner */
@@ -901,6 +1151,7 @@ ui.composer.addEventListener('submit', (event) => {
 });
 
 ui.input.addEventListener('keydown', (event) => {
+  if (composer.handleKey(event)) return;
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     ui.composer.requestSubmit();
@@ -912,6 +1163,7 @@ ui.stop.addEventListener('click', () => {
   answerConfirmation(false);
   answerPlan?.(false);
   answerPause?.('stop');
+  question?.resolve(null);
   takeoverRequested = false;
   setStatus('Stopping…');
 });
@@ -928,30 +1180,39 @@ ui.errorReload.addEventListener('click', () => chrome.runtime.reload());
 
 ui.settings.addEventListener('click', () => chrome.runtime.openOptionsPage());
 
-/** Forgets the conversation: what the model is told next, what is on screen, and the stored last run. */
+/**
+ * Forgets the conversation: what the model is told next, what is on screen,
+ * and the stored last run. The saved copy in chat history stays; the next
+ * message starts a new one.
+ */
 function clearChat(): void {
   history.length = 0;
   currentRun = null;
   lastRequest = null;
   view = null;
+  chatId = newChatId();
+  chatTitleText = '';
   ui.transcript.replaceChildren();
   hideError();
   ui.contextNote.textContent = '';
   void chrome.storage.local.remove('lastRun').catch(() => undefined);
+  void refreshSuggestions();
 }
 
 ui.newChat.addEventListener('click', () => {
   if (controller) return;
   clearChat();
+  composer.clearPins();
   ui.input.focus();
 });
 
-// The suggestions shown on an empty chat: some send at once, some start a sentence for the user to finish.
+// The suggestions shown on an empty chat: some send at once, some start a sentence
+// for the user to finish, and the model's own (data-ask) only ever run as questions.
 ui.empty.addEventListener('click', (event) => {
-  const chip = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-prompt], button[data-fill]');
+  const chip = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-prompt], button[data-fill], button[data-ask]');
   if (!chip || controller) return;
-  if (chip.dataset.prompt) {
-    run(chip.dataset.prompt, 'auto').catch(() => {
+  if (chip.dataset.prompt || chip.dataset.ask) {
+    run(chip.dataset.prompt ?? chip.dataset.ask!, chip.dataset.ask ? 'ask' : 'auto').catch(() => {
       /* already shown in the error banner */
     });
     return;
@@ -959,6 +1220,152 @@ ui.empty.addEventListener('click', (event) => {
   ui.input.value = chip.dataset.fill ?? '';
   ui.input.focus();
   ui.input.setSelectionRange(ui.input.value.length, ui.input.value.length);
+});
+
+/* ------------------------------------------------------- page suggestions */
+
+const suggestionCache = new Map<string, string[]>();
+
+function chip(label: string, data: Record<string, string>): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'chip';
+  button.textContent = label;
+  Object.assign(button.dataset, data);
+  return button;
+}
+
+/**
+ * Fills an empty chat with what makes sense here: two skills, the page type's
+ * usual questions, then the model's questions about this very page.
+ */
+async function refreshSuggestions(): Promise<void> {
+  if (ui.transcript.childElementCount) return;
+  const tab = await activeTab().catch(() => null);
+  const url = tab?.url ?? '';
+  const paint = (asked: string[]) => {
+    if (ui.transcript.childElementCount) return;
+    ui.suggestions.replaceChildren(
+      ...asked.map((q) => chip(q, { ask: q })),
+      ...pageSuggestions(url, tab?.title).slice(0, asked.length ? 1 : 3).map((p) => chip(p, { prompt: p })),
+      ...skills.slice(0, 2).map((s) => chip(`${s.icon} ${s.name}`, { prompt: `/${commandOf(s)}` })),
+    );
+  };
+  paint(suggestionCache.get(url) ?? []);
+  if (!settings.suggestQuestions || !capabilities || !tab?.id || !/^https?:/i.test(url) || suggestionCache.has(url) || controller) return;
+  suggestAbort?.abort();
+  const abort = (suggestAbort = new AbortController());
+  try {
+    const page = await readPage(tab.id, 2500, false);
+    const asked = await modelSuggestions(createClient(settings), settings, capabilities, page, abort.signal);
+    suggestionCache.set(url, asked);
+    if ((await activeTab().catch(() => null))?.url === url) paint(asked);
+  } catch {
+    /* an off-limits page or a busy model: the instant suggestions stay */
+  }
+}
+
+/* ---------------------------------------------------------------- history */
+
+function renderHistory(chats: Chat[]): void {
+  if (!chats.length) {
+    const empty = document.createElement('p');
+    empty.className = 'history-empty';
+    empty.textContent = 'No saved chats yet.';
+    ui.historyList.replaceChildren(empty);
+    return;
+  }
+  ui.historyList.replaceChildren(
+    ...chats.map((chat) => {
+      const row = document.createElement('div');
+      row.className = 'history-row';
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'history-open';
+      const title = document.createElement('span');
+      title.className = 'history-title';
+      title.textContent = chat.title;
+      const when = document.createElement('span');
+      when.className = 'history-when';
+      when.textContent = `${new Date(chat.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${chat.turns.length / 2} message${chat.turns.length === 2 ? '' : 's'}`;
+      open.append(title, when);
+      open.addEventListener('click', () => openChat(chat));
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'pin-x';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', `Delete "${chat.title}"`);
+      remove.addEventListener('click', () => void deleteChat(chat.id).then(loadChats).then(renderHistory));
+      row.append(open, remove);
+      return row;
+    }),
+  );
+}
+
+function toggleHistory(show = ui.historyPanel.hidden): void {
+  ui.historyPanel.hidden = !show;
+  ui.openHistory.setAttribute('aria-expanded', String(show));
+  if (show) void loadChats().then(renderHistory);
+}
+
+/** Puts a saved chat back on screen and in front of the model, so a follow-up continues it. */
+function openChat(chat: Chat): void {
+  if (controller) return;
+  clearChat();
+  chatId = chat.id;
+  chatTitleText = chat.title;
+  for (const turn of chat.turns) {
+    history.push(turn);
+    if (turn.role === 'user') addMessage('user', turn.content);
+    else finishAnswer(addMessage('assistant'), turn.content);
+  }
+  toggleHistory(false);
+  ui.input.focus();
+}
+
+ui.openHistory.addEventListener('click', () => toggleHistory());
+
+/* ------------------------------------------------------- voice and region */
+
+let dictation: Dictation | null = null;
+
+ui.mic.addEventListener('click', async () => {
+  if (dictation) return dictation.stop();
+  if (controller) return;
+  stopSpeaking();
+  ui.mic.setAttribute('aria-pressed', 'true');
+  const before = ui.input.value.trim() ? `${ui.input.value.trimEnd()} ` : '';
+  dictation = await startDictation({
+    onText: (text, final) => {
+      ui.input.value = before + text;
+      // A spoken message is sent when the speaker stops, and its answer is read back.
+      if (final && text && !controller) {
+        spoken = true;
+        ui.composer.requestSubmit();
+      }
+    },
+    onNotice: (text) => setStatus(text),
+    onEnd: () => {
+      dictation = null;
+      ui.mic.setAttribute('aria-pressed', 'false');
+    },
+  });
+  if (!dictation) ui.mic.setAttribute('aria-pressed', 'false');
+});
+
+ui.region.addEventListener('click', async () => {
+  if (controller) return;
+  try {
+    const tab = await activeTab();
+    setStatus('Drag over the part of the page to ask about. Click for the whole page; Esc cancels.');
+    const image = await captureRegion(tab.id!);
+    setStatus('');
+    if (!image) return;
+    composer.attach(image);
+    if (!capabilities?.vision) setStatus(`${settings.model} cannot see images; pick a vision model before sending.`, true);
+  } catch (error) {
+    setStatus(describeError(error), true);
+  }
 });
 
 document.addEventListener('keydown', (event) => {
@@ -971,14 +1378,19 @@ document.addEventListener('keydown', (event) => {
 /* ------------------------------------------------------ right-click prompts */
 
 interface PendingPrompt {
-  prompt: string;
+  prompt?: string;
+  /** A right-clicked image: attached to the composer for the user to ask about. */
+  imageUrl?: string;
+  /** 'auto' only for text the user typed (the address bar); right-click text is page content. */
+  mode?: 'ask' | 'auto';
   windowId: number;
   at: number;
 }
 
 /**
- * Runs a prompt the right-click menu left for this window's panel. Always as a
- * question: it can carry selected page text, which must never start a task.
+ * Runs a prompt the right-click menu or the address bar left for this
+ * window's panel. Right-click prompts always run as a question: they can
+ * carry selected page text, which must never start a task.
  */
 async function takePendingPrompt(): Promise<void> {
   let pending: PendingPrompt | undefined;
@@ -991,8 +1403,20 @@ async function takePendingPrompt(): Promise<void> {
   const here = await chrome.windows.getCurrent().catch(() => null);
   if (here?.id !== undefined && pending.windowId !== here.id) return; // another window's panel
   await chrome.storage.session.remove('pendingPrompt').catch(() => undefined);
-  if (Date.now() - pending.at > 30_000 || controller) return;
-  run(pending.prompt, 'ask').catch(() => {
+  if (Date.now() - pending.at > 120_000 || controller) return;
+  if (pending.imageUrl) {
+    imageToBase64(pending.imageUrl).then(
+      (image) => {
+        composer.attach(image);
+        if (!ui.input.value.trim()) ui.input.value = 'What is in this image?';
+        ui.input.select();
+      },
+      () => setStatus('Could not load that image.', true),
+    );
+    return;
+  }
+  if (!pending.prompt) return;
+  run(pending.prompt, pending.mode === 'auto' ? 'auto' : 'ask').catch(() => {
     /* already shown in the error banner */
   });
 }
@@ -1030,8 +1454,13 @@ void installTestBridge({
   deny(id) {
     if (pending?.id === id) answerConfirmation(false);
   },
+  pendingQuestions: () => (question ? [{ id: question.id, question: question.question }] : []),
+  answerQuestion(id, text) {
+    if (question?.id === id) answerQuestion(text);
+  },
   reset() {
     controller?.abort();
+    question?.resolve(null);
     answerPlan?.(false);
     answerPause?.('stop');
     clearChat();
@@ -1040,7 +1469,7 @@ void installTestBridge({
 
 await restoreLastRun();
 refreshBypassNote();
-void probeCapabilities();
+void probeCapabilities().then(refreshSuggestions);
 void refreshSharing();
 ui.input.focus();
 void takePendingPrompt();

@@ -8,6 +8,12 @@
  * nothing; the agent then uses the content-script actions as before.
  */
 
+export interface PageDialog {
+  type: string;
+  message: string;
+  defaultPrompt?: string;
+}
+
 export interface InputDriver {
   mode: 'debugger' | 'dom';
   click(x: number, y: number): Promise<void>;
@@ -16,6 +22,16 @@ export interface InputDriver {
   pressKey(key: string): Promise<boolean>;
   /** Selects everything in the focused field, so the next insertText replaces it. */
   selectAll(): Promise<void>;
+  /** Moves the mouse onto a point without pressing. False in DOM mode; the caller uses page-script events. */
+  hover(x: number, y: number): Promise<boolean>;
+  /** Presses at one point, moves, and releases at another; HTML5 drag and drop included. False in DOM mode. */
+  drag(from: { x: number; y: number }, to: { x: number; y: number }): Promise<boolean>;
+  /** Moves the driver to another tab, for a task that opened or switched to one. */
+  retarget(tabId: number): Promise<void>;
+  /** The JavaScript dialog the page has open, if any. Always null in DOM mode. */
+  dialog(): PageDialog | null;
+  /** Presses OK (accept) or Cancel on the open dialog, typing `text` into a prompt first. False when none is open. */
+  answerDialog(accept: boolean, text?: string): Promise<boolean>;
   /**
    * A PNG of this tab as base64, whether or not it is the one on screen, so the
    * user can be on another tab while the agent looks at its own. Null in DOM mode.
@@ -56,6 +72,11 @@ export const DOM_INPUT: InputDriver = {
   insertText: async () => {},
   pressKey: async () => false,
   selectAll: async () => {},
+  hover: async () => false,
+  drag: async () => false,
+  retarget: async () => {},
+  dialog: () => null,
+  answerDialog: async () => false,
   screenshot: async () => null,
   detach: async () => {},
   onDetached: () => {},
@@ -67,23 +88,60 @@ export async function attachInputDriver(tabId: number): Promise<InputDriver> {
   let mode: InputDriver['mode'] = 'debugger';
 
   const onDetach = (source: { tabId?: number }) => {
-    if (source.tabId !== tabId || mode === 'dom') return;
+    if (source.tabId !== target.tabId || mode === 'dom') return;
     mode = 'dom';
     chrome.debugger.onDetach.removeListener(onDetach);
     for (const fn of listeners) fn();
   };
 
-  try {
-    await chrome.debugger.attach(target, '1.3');
-    chrome.debugger.onDetach.addListener(onDetach);
-  } catch {
-    mode = 'dom';
-  }
+  /** The alert, confirm or prompt the page has open; nothing on it runs until it is answered. */
+  let openDialog: PageDialog | null = null;
+  let wakeOnDialog: Array<() => void> = [];
+  const onEvent = (source: { tabId?: number }, method: string, params?: object) => {
+    if (source.tabId !== target.tabId) return;
+    if (method === 'Page.javascriptDialogOpening') {
+      const p = params as { type?: string; message?: string; defaultPrompt?: string };
+      openDialog = { type: p.type ?? 'alert', message: p.message ?? '', defaultPrompt: p.defaultPrompt };
+      for (const wake of wakeOnDialog) wake();
+      wakeOnDialog = [];
+    } else if (method === 'Page.javascriptDialogClosed') {
+      openDialog = null;
+    }
+  };
+
+  const attach = async () => {
+    try {
+      await chrome.debugger.attach(target, '1.3');
+      chrome.debugger.onDetach.addListener(onDetach);
+      chrome.debugger.onEvent.addListener(onEvent);
+      mode = 'debugger';
+      // The Page domain is what reports dialogs.
+      await chrome.debugger.sendCommand(target, 'Page.enable', {}).catch(() => undefined);
+    } catch {
+      mode = 'dom';
+    }
+  };
+  await attach();
 
   const send = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
     if (mode === 'dom') return undefined;
+    // An input event that opens a dialog does not complete until the dialog
+    // closes; the step returns as soon as it opens, so the model can answer it.
+    if (method.startsWith('Input.')) {
+      if (openDialog) return undefined;
+      let wake = () => {};
+      const opened = new Promise<undefined>((resolve) => (wake = () => resolve(undefined)));
+      wakeOnDialog.push(wake);
+      try {
+        return await Promise.race([chrome.debugger.sendCommand(target, method, params), opened]);
+      } finally {
+        wakeOnDialog = wakeOnDialog.filter((w) => w !== wake);
+      }
+    }
     return chrome.debugger.sendCommand(target, method, params);
   };
+  const mouse = (type: string, x: number, y: number, extra: Record<string, unknown> = {}) =>
+    send('Input.dispatchMouseEvent', { type, x, y, ...extra });
 
   return {
     get mode() {
@@ -116,6 +174,63 @@ export async function attachInputDriver(tabId: number): Promise<InputDriver> {
       await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
       await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
     },
+    async hover(x, y) {
+      if (mode === 'dom') return false;
+      await mouse('mouseMoved', x, y);
+      return true;
+    },
+    async drag(from, to) {
+      if (mode === 'dom') return false;
+      // An HTML5 drag never starts from synthetic mouse events alone; Chrome
+      // hands the drag to us instead, and it is dropped with drag events.
+      let data: unknown = null;
+      const onEvent = (source: { tabId?: number }, method: string, params?: object) => {
+        if (source.tabId === target.tabId && method === 'Input.dragIntercepted') data = (params as { data?: unknown })?.data;
+      };
+      chrome.debugger.onEvent.addListener(onEvent);
+      await send('Input.setInterceptDrags', { enabled: true }).catch(() => undefined);
+      try {
+        await mouse('mouseMoved', from.x, from.y);
+        await mouse('mousePressed', from.x, from.y, { button: 'left', buttons: 1, clickCount: 1 });
+        const steps = 10;
+        for (let i = 1; i <= steps; i++) {
+          const x = from.x + ((to.x - from.x) * i) / steps;
+          const y = from.y + ((to.y - from.y) * i) / steps;
+          await mouse('mouseMoved', x, y, { button: 'left', buttons: 1 });
+          await new Promise((resolve) => setTimeout(resolve, 16));
+        }
+        if (data) {
+          for (const type of ['dragEnter', 'dragOver', 'drop']) {
+            await send('Input.dispatchDragEvent', { type, x: to.x, y: to.y, data });
+          }
+        }
+        await mouse('mouseReleased', to.x, to.y, { button: 'left', buttons: 0, clickCount: 1 });
+      } finally {
+        await send('Input.setInterceptDrags', { enabled: false }).catch(() => undefined);
+        chrome.debugger.onEvent.removeListener(onEvent);
+      }
+      return true;
+    },
+    async retarget(next) {
+      // Same tab: only worth another try when the first attach failed, as it
+      // does on a new-tab page the task has since navigated away from.
+      if (next === target.tabId && mode === 'debugger') return;
+      if (mode === 'debugger') {
+        chrome.debugger.onDetach.removeListener(onDetach);
+        chrome.debugger.onEvent.removeListener(onEvent);
+        await chrome.debugger.detach(target).catch(() => undefined);
+      }
+      target.tabId = next;
+      openDialog = null;
+      await attach();
+    },
+    dialog: () => openDialog,
+    async answerDialog(accept, text) {
+      if (mode === 'dom' || !openDialog) return false;
+      await chrome.debugger.sendCommand(target, 'Page.handleJavaScriptDialog', { accept, ...(text !== undefined ? { promptText: text } : {}) });
+      openDialog = null;
+      return true;
+    },
     async screenshot() {
       const result = (await send('Page.captureScreenshot', { format: 'png' })) as { data?: unknown } | undefined;
       return typeof result?.data === 'string' && result.data ? result.data : null;
@@ -124,6 +239,7 @@ export async function attachInputDriver(tabId: number): Promise<InputDriver> {
       if (mode === 'dom') return;
       mode = 'dom';
       chrome.debugger.onDetach.removeListener(onDetach);
+      chrome.debugger.onEvent.removeListener(onEvent);
       await chrome.debugger.detach(target).catch(() => undefined);
     },
     onDetached(listener) {

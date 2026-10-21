@@ -31,12 +31,18 @@ export interface FakeChromeOptions {
 
 export interface FakeChrome {
   tabs: FakeTab[];
-  /** Every CDP command the input driver sent. */
-  debuggerCommands: Array<{ method: string; params: unknown }>;
-  /** Whether chrome.debugger is attached to tab 1 right now. */
+  /** Every CDP command the input driver sent, with the tab it went to. */
+  debuggerCommands: Array<{ method: string; params: unknown; tabId: number }>;
+  /** Whether chrome.debugger is attached to a tab right now. */
   readonly attached: boolean;
+  /** The tab the debugger is attached to, or null. */
+  readonly attachedTo: number | null;
   /** Simulates the user dismissing Chrome's debugging bar. */
   fireDetach: () => void;
+  /** Simulates the page opening alert(), confirm() or prompt(). */
+  fireDialog: (type: string, message: string) => void;
+  /** Queries passed to chrome.search.query. */
+  searches: string[];
   restore: () => void;
 }
 
@@ -100,33 +106,49 @@ export function installFakeChrome(options: FakeChromeOptions): FakeChrome {
 
   const savedChrome = (globalThis as Record<string, unknown>).chrome;
 
-  const debuggerCommands: Array<{ method: string; params: unknown }> = [];
+  const debuggerCommands: Array<{ method: string; params: unknown; tabId: number }> = [];
   type DetachListener = (source: { tabId?: number }, reason: string) => void;
+  type EventListener = (source: { tabId?: number }, method: string, params?: object) => void;
   const detachListeners: DetachListener[] = [];
-  const state = { attached: false };
+  const eventListeners: EventListener[] = [];
+  const state: { attachedTo: number | null } = { attachedTo: null };
+  const searches: string[] = [];
+  const listeners = <T>(list: T[]) => ({
+    addListener(fn: T) {
+      list.push(fn);
+    },
+    removeListener(fn: T) {
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    },
+  });
+  const emit = (method: string, params: object) => {
+    for (const fn of [...eventListeners]) fn({ tabId: state.attachedTo ?? 1 }, method, params);
+  };
 
   (globalThis as Record<string, unknown>).chrome = {
     runtime: { openOptionsPage() {}, sendMessage: async () => undefined },
     debugger: {
-      async attach(_target: { tabId: number }, _version: string) {
+      async attach(target: { tabId: number }, _version: string) {
         if (options.debuggerAttachFails) throw new Error('Another debugger is already attached to the tab');
-        state.attached = true;
+        state.attachedTo = target.tabId;
       },
       async detach() {
-        state.attached = false;
+        state.attachedTo = null;
       },
-      async sendCommand(_target: { tabId: number }, method: string, params?: unknown) {
-        debuggerCommands.push({ method, params: params ?? {} });
+      async sendCommand(target: { tabId: number }, method: string, params?: unknown) {
+        debuggerCommands.push({ method, params: params ?? {}, tabId: target.tabId });
+        if (method === 'Page.handleJavaScriptDialog') emit('Page.javascriptDialogClosed', { result: true });
         return {};
       },
-      onDetach: {
-        addListener(fn: DetachListener) {
-          detachListeners.push(fn);
-        },
-        removeListener(fn: DetachListener) {
-          const i = detachListeners.indexOf(fn);
-          if (i >= 0) detachListeners.splice(i, 1);
-        },
+      onDetach: listeners(detachListeners),
+      onEvent: listeners(eventListeners),
+    },
+    search: {
+      async query(info: { text: string; tabId: number }) {
+        searches.push(info.text);
+        const url = `https://search.test/search?q=${encodeURIComponent(info.text)}`;
+        navigate(tabById(info.tabId), url);
       },
     },
     scripting: {
@@ -148,6 +170,10 @@ export function installFakeChrome(options: FakeChromeOptions): FakeChrome {
           for (const t of tabs) t.active = t.id === id;
         }
         return { ...tab };
+      },
+      async remove(id: number) {
+        const i = tabs.findIndex((t) => t.id === id);
+        if (i >= 0) tabs.splice(i, 1);
       },
       async goBack(id: number) {
         const tab = tabById(id);
@@ -242,12 +268,20 @@ export function installFakeChrome(options: FakeChromeOptions): FakeChrome {
   return {
     tabs,
     debuggerCommands,
+    searches,
     get attached() {
-      return state.attached;
+      return state.attachedTo !== null;
+    },
+    get attachedTo() {
+      return state.attachedTo;
     },
     fireDetach() {
-      state.attached = false;
-      for (const fn of [...detachListeners]) fn({ tabId: 1 }, 'canceled_by_user');
+      const tabId = state.attachedTo ?? 1;
+      state.attachedTo = null;
+      for (const fn of [...detachListeners]) fn({ tabId }, 'canceled_by_user');
+    },
+    fireDialog(type, message) {
+      emit('Page.javascriptDialogOpening', { type, message, url: '' });
     },
     restore() {
       dom?.restore();

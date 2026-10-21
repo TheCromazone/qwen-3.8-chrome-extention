@@ -21,7 +21,9 @@ describe('input driver', () => {
     await driver.insertText('kettle');
     await driver.pressKey('Enter');
 
-    const methods = chrome.debuggerCommands.map((c) => c.method);
+    // Setup commands such as Page.enable aside, every action is trusted input.
+    const input = chrome.debuggerCommands.filter((c) => c.method.startsWith('Input.'));
+    const methods = input.map((c) => c.method);
     assert.deepEqual(methods, [
       'Input.dispatchMouseEvent',
       'Input.dispatchMouseEvent',
@@ -30,9 +32,9 @@ describe('input driver', () => {
       'Input.dispatchKeyEvent',
       'Input.dispatchKeyEvent',
     ]);
-    const press = chrome.debuggerCommands[1]?.params as { type: string; x: number; y: number; button: string; clickCount: number };
+    const press = input[1]?.params as { type: string; x: number; y: number; button: string; clickCount: number };
     assert.deepEqual(press, { type: 'mousePressed', x: 40, y: 50, button: 'left', clickCount: 1 });
-    const enter = chrome.debuggerCommands[4]?.params as { type: string; key: string; windowsVirtualKeyCode: number };
+    const enter = input[4]?.params as { type: string; key: string; windowsVirtualKeyCode: number };
     assert.equal(enter.type, 'keyDown');
     assert.equal(enter.key, 'Enter');
     assert.equal(enter.windowsVirtualKeyCode, 13);

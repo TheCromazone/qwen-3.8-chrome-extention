@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Qwen Browser Agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Ask questions about any page and delegate long browser tasks to a local Qwen model running on Ollama.",
   "minimum_chrome_version": "120",
   "permissions": [
@@ -13,7 +13,8 @@
     "debugger",
     "downloads",
     "notifications",
-    "contextMenus"
+    "contextMenus",
+    "search"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {
@@ -24,6 +25,7 @@
     "default_path": "sidepanel/index.html"
   },
   "options_page": "options/index.html",
+  "omnibox": { "keyword": "q" },
   "action": {
     "default_title": "Open Qwen Browser Agent"
   },

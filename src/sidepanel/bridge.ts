@@ -37,24 +37,35 @@ export interface PanelApi {
   pendingConfirmations(): Confirmation[];
   approve(id: string): void;
   deny(id: string): void;
+  /** Questions the running task put to the user with ask_user. */
+  pendingQuestions(): Array<{ id: string; question: string }>;
+  answerQuestion(id: string, text: string): void;
   reset(): void;
 }
 
 const ACTION_OF: Record<string, JournalStep['action']> = {
   click: 'click',
   select_option: 'click',
+  hover: 'click',
+  drag: 'click',
+  handle_dialog: 'click',
   type_text: 'type',
   press_key: 'type',
   navigate: 'navigate',
   go_back: 'navigate',
   open_tab: 'navigate',
   switch_tab: 'navigate',
+  close_tab: 'navigate',
+  search_web: 'navigate',
   scroll: 'scroll',
   observe: 'read',
   find_text: 'read',
   get_transcript: 'read',
   list_tabs: 'read',
   wait: 'read',
+  note: 'read',
+  ask_user: 'read',
+  control_media: 'click',
   take_screenshot: 'screenshot',
   finish: 'answer',
 };
@@ -120,7 +131,7 @@ function refOf(args: Record<string, unknown> | undefined): string | undefined {
 
 function valueOf(args: Record<string, unknown> | undefined): string | undefined {
   if (!args) return undefined;
-  for (const key of ['text', 'url', 'value', 'direction', 'key', 'summary', 'index']) {
+  for (const key of ['text', 'url', 'value', 'direction', 'key', 'summary', 'index', 'query', 'question', 'action']) {
     const value = args[key];
     if (typeof value === 'string' || typeof value === 'number') return String(value);
   }

@@ -3,11 +3,14 @@
  * extraction, observation and action commands over chrome.runtime messaging.
  */
 import { extractReadableText, getSelectionText, readableTextNear, trimToBudget } from './extract.ts';
-import { accessibleName, indexInteractiveElements, inferRole, isSensitiveField, resolveRef } from './elements.ts';
+import { accessibleName, findByText, indexInteractiveElements, inferRole, isSensitiveField, resolveRef } from './elements.ts';
 import { fetchTranscript, isYouTubeWatchPage } from './youtube.ts';
 import {
   clickRef,
+  controlMedia,
+  dragElement,
   findText,
+  hoverElement,
   pressKey,
   scrollIntoView,
   scrollPage,
@@ -16,8 +19,11 @@ import {
   takesValue,
   typeIntoRef,
   type ActionResult,
+  type MediaCommand,
 } from './actions.ts';
 import { TITLE_MARK, applyOverlay, type OverlayOp } from './overlay.ts';
+import { highlightPhrase } from './cite.ts';
+import { selectRegion } from './region.ts';
 import type { Observation, PageContext } from '../lib/types.ts';
 
 export type ContentCommand =
@@ -26,10 +32,12 @@ export type ContentCommand =
   | { command: 'observe'; textBudget?: number }
   | { command: 'settle'; maxMs?: number; quietMs?: number }
   | { command: 'act'; action: PageAction }
-  | { command: 'locate'; ref: number; focus?: boolean }
+  | { command: 'locate'; target: Target; focus?: boolean; scroll?: boolean }
   | { command: 'focused' }
   | { command: 'seek'; seconds: number }
-  | { command: 'overlay'; op: OverlayOp };
+  | { command: 'overlay'; op: OverlayOp }
+  | { command: 'highlight'; text: string }
+  | { command: 'region' };
 
 /** The element a key press would land on, so Enter and Space can be gated like a submit or a click. */
 export interface Focused {
@@ -53,8 +61,16 @@ export type Located =
       sensitive: boolean;
       /** A date, time or colour picker: typing does not reach it, it is given its value. */
       takesValue: boolean;
+      /** Its centre is inside the viewport, where trusted input can reach it. */
+      inView: boolean;
     }
   | { ok: false; detail: string };
+
+/** An element by its number in the index, or by its visible text when it has none. */
+export interface Target {
+  ref?: number;
+  text?: string;
+}
 
 export type PageAction =
   | { kind: 'click'; ref: number }
@@ -63,7 +79,10 @@ export type PageAction =
   | { kind: 'scroll'; direction: 'up' | 'down' | 'top' | 'bottom'; amount?: number }
   | { kind: 'press'; key: string }
   | { kind: 'find'; text: string }
-  | { kind: 'wait'; ms: number };
+  | { kind: 'wait'; ms: number }
+  | { kind: 'hover'; target: Target }
+  | { kind: 'drag'; from: Target; to: Target }
+  | { kind: 'media'; command: MediaCommand; seconds?: number };
 
 const MARKER = '__qwenBrowserAgentInstalled';
 
@@ -99,7 +118,7 @@ export async function handleCommand(message: ContentCommand): Promise<unknown> {
     case 'act':
       return act(message.action);
     case 'locate':
-      return locate(message.ref, message.focus ?? false);
+      return locate(message.target, message.focus ?? false, message.scroll ?? true);
     case 'focused':
       return focused();
     case 'seek': {
@@ -113,6 +132,10 @@ export async function handleCommand(message: ContentCommand): Promise<unknown> {
     case 'overlay':
       applyOverlay(message.op);
       return { ok: true };
+    case 'highlight':
+      return highlightPhrase(message.text);
+    case 'region':
+      return { region: await selectRegion() };
     default:
       return { error: `Unknown command: ${(message as { command: string }).command}` };
   }
@@ -124,21 +147,24 @@ export async function handleCommand(message: ContentCommand): Promise<unknown> {
  * replaces it. The sensitivity check runs on the live node, so a stale index
  * cannot route text into a password field.
  */
-function locate(ref: number, focus: boolean): Located {
-  const el = resolveRef(ref);
-  if (!el) return { ok: false, detail: `No element with ref ${ref} on the current page. Observe it again before acting.` };
-  scrollIntoView(el);
+function locate(target: Target, focus: boolean, scroll: boolean): Located {
+  const el = resolveTarget(target);
+  if (!el) return { ok: false, detail: missingTarget(target) };
+  if (scroll) scrollIntoView(el);
   const rect = el.getBoundingClientRect();
   if (focus) {
     (el as HTMLElement).focus?.({ preventScroll: true });
     if ('select' in el && typeof (el as HTMLInputElement).select === 'function') (el as HTMLInputElement).select();
   }
+  const center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  const view = el.ownerDocument.defaultView;
   return {
     ok: true,
-    center: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+    center,
     rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
     sensitive: isSensitiveField(el),
     takesValue: takesValue(el),
+    inView: center.x >= 0 && center.y >= 0 && center.x <= (view?.innerWidth ?? 0) && center.y <= (view?.innerHeight ?? 0),
   };
 }
 
@@ -238,6 +264,21 @@ function deepCount(root: Document | ShadowRoot): number {
   return count;
 }
 
+function resolveTarget(target: Target): Element | null {
+  if (target.ref !== undefined) return resolveRef(target.ref);
+  return target.text ? findByText(document, target.text) : null;
+}
+
+function missingTarget(target: Target): string {
+  return target.ref !== undefined
+    ? `No element with ref ${target.ref} on the current page. Observe it again before acting.`
+    : `Nothing visible on the page shows the text "${target.text ?? ''}".`;
+}
+
+function describeTarget(target: Target): string {
+  return target.ref !== undefined ? `[${target.ref}]` : `"${target.text ?? ''}"`;
+}
+
 async function act(action: PageAction): Promise<ActionResult> {
   switch (action.kind) {
     case 'click':
@@ -255,6 +296,19 @@ async function act(action: PageAction): Promise<ActionResult> {
     case 'wait':
       await new Promise((resolve) => setTimeout(resolve, Math.min(10000, Math.max(0, action.ms))));
       return { ok: true, detail: `Waited ${action.ms}ms.` };
+    case 'hover': {
+      const el = resolveTarget(action.target);
+      return el ? hoverElement(el, describeTarget(action.target)) : { ok: false, detail: missingTarget(action.target) };
+    }
+    case 'drag': {
+      const from = resolveTarget(action.from);
+      const to = resolveTarget(action.to);
+      if (!from) return { ok: false, detail: missingTarget(action.from) };
+      if (!to) return { ok: false, detail: missingTarget(action.to) };
+      return dragElement(from, to, `${describeTarget(action.from)} onto ${describeTarget(action.to)}`);
+    }
+    case 'media':
+      return controlMedia(action.command, action.seconds);
     default:
       return { ok: false, detail: `Unknown action: ${JSON.stringify(action)}` };
   }

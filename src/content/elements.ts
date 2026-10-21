@@ -27,7 +27,47 @@ const INTERACTIVE_SELECTOR = [
   '[contenteditable="true"]',
   '[onclick]',
   '[tabindex]:not([tabindex="-1"])',
+  '[draggable="true"]',
+  // Pictures that are not inside a link: something to hover or drag (avatars, tiles).
+  'img[alt]:not([alt=""])',
 ].join(',');
+
+/** A picture too small to aim at, or one whose link already stands for it. */
+function redundantImage(el: Element, rect: { width: number; height: number }): boolean {
+  return el.tagName === 'IMG' && (rect.width < 24 || rect.height < 24 || el.closest('a[href],button,[role="button"],[role="link"]') !== null);
+}
+
+/**
+ * The smallest visible element whose text, alt text, label or title contains
+ * `query`. For targets the index does not number, such as a drop zone or a
+ * plain box: hover and drag accept them by their visible text.
+ */
+export function findByText(doc: Document, query: string): Element | null {
+  const needle = query.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!needle || !doc.body) return null;
+  const hits = new Set<Element>();
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement && (node.textContent ?? '').replace(/\s+/g, ' ').toLowerCase().includes(needle)) hits.add(node.parentElement);
+  }
+  for (const el of doc.body.querySelectorAll('[alt],[aria-label],[title]')) {
+    const label = ['alt', 'aria-label', 'title'].map((a) => el.getAttribute(a) ?? '').join(' ').toLowerCase();
+    if (label.includes(needle)) hits.add(el);
+  }
+  // ponytail: top document only; shadow roots and frames are reached through refs.
+  let best: Element | null = null;
+  let bestArea = Infinity;
+  for (const el of hits) {
+    if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName) || !isVisible(el)) continue;
+    const rect = el.getBoundingClientRect();
+    const area = rect.width * rect.height;
+    if (area > 0 && area < bestArea) {
+      best = el;
+      bestArea = area;
+    }
+  }
+  return best;
+}
 
 /** Live ref -> element map, rebuilt on every observation. */
 const registry = new Map<number, Element>();
@@ -84,7 +124,7 @@ export function indexInteractiveElements(doc: Document, limit = 150, stats?: { t
       break;
     }
     const { el, rect } = candidate;
-    if (!isVisible(el) || !isVisibleChain(el)) continue;
+    if (!isVisible(el) || !isVisibleChain(el) || redundantImage(el, rect)) continue;
     const name = accessibleName(el);
     // Unlabelled zero-size controls are noise the model cannot use.
     if (!name && rect.width * rect.height === 0) continue;
@@ -219,6 +259,7 @@ export function inferRole(el: Element): string {
     return 'textbox';
   }
   if (el.getAttribute('contenteditable') === 'true') return 'textbox';
+  if (tag === 'img') return 'img';
   return 'generic';
 }
 

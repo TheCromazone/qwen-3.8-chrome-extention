@@ -4,7 +4,8 @@
  * Obvious phrasings are settled by pattern; the rest go to the model with a
  * two-value grammar, which is a few hundred milliseconds on a warm local model.
  */
-import { OllamaClient, collectStream } from './ollama.ts';
+import { createClient } from './client.ts';
+import { collectStream } from './ollama.ts';
 import type { ModelCapabilities, RunMode, Settings } from './types.ts';
 
 /** Imperatives that only make sense as actions in the browser. */
@@ -73,7 +74,7 @@ export async function decideMode(
     ? `Previous message, handled as ${previous.mode === 'agent' ? 'a task ("agent")' : 'a question ("ask")'}: ${previous.text.slice(0, 300)}\n\n`
     : '';
   try {
-    const stream = new OllamaClient(settings.ollamaUrl).chat(
+    const stream = createClient(settings).chat(
       {
         model: settings.model,
         messages: [

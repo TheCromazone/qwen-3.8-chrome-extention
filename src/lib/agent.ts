@@ -11,9 +11,11 @@
  * fields are never filled; and consequential same-site actions wait for the
  * user, with silence counting as no.
  */
-import { OllamaClient, OllamaError, collectStream, parseToolCallFromText, splitInlineThinking } from './ollama.ts';
+import { OllamaError, collectStream, parseToolCallFromText, splitInlineThinking } from './ollama.ts';
+import { createClient } from './client.ts';
 import { compactMessages } from './context.ts';
-import { agentSystemPrompt, jsonToolInstructions } from './prompts.ts';
+import type { ConnectorToolset } from './mcp.ts';
+import { agentSystemPrompt, jsonToolInstructions, userContext } from './prompts.ts';
 import { FINISH_TOOL, actionSchema, agentTools, argBool, argInt, argString, coerceArgs, describeTools } from './tools.ts';
 import {
   assessClick,
@@ -26,11 +28,14 @@ import {
   isBlankStart,
   isBlockedUrl,
   isHostAllowed,
+  isSearchResultsPage,
   wrapUntrusted,
 } from './safety.ts';
 import { formatElements } from '../content/elements.ts';
 import { formatTranscript } from '../content/youtube.ts';
 import * as tabs from './tab-driver.ts';
+import type { MediaCommand } from '../content/actions.ts';
+import type { Target } from '../content/page-agent.ts';
 import { DOM_INPUT, attachInputDriver, normalizeKey, type InputDriver } from './input-driver.ts';
 import type {
   AgentStep,
@@ -53,6 +58,8 @@ export interface AgentCallbacks {
   checkpoint?: (tabId: number) => Promise<'continue' | 'stop'>;
   /** Shown the plan; resolves true to start the task, false to cancel it. */
   confirmPlan?: (plan: string) => Promise<boolean>;
+  /** Puts the agent's question to the user mid-task; resolves with the answer, or null when none came. */
+  askUser?: (question: string) => Promise<string | null>;
 }
 
 export interface AgentRunOptions {
@@ -71,6 +78,8 @@ export interface AgentRunOptions {
   plan?: boolean;
   /** Earlier turns of the chat, oldest first, so a follow-up like "book it" has something to refer to. */
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  /** Tools from the user's MCP connectors, joined to the browser tools. */
+  toolset?: ConnectorToolset;
 }
 
 export interface AgentResult {
@@ -115,12 +124,15 @@ async function runLoop(
   state: RunState,
 ): Promise<AgentResult> {
   const { task, settings, capabilities, signal } = options;
-  const client = new OllamaClient(settings.ollamaUrl);
+  const client = createClient(settings);
 
   const canSee = Boolean(capabilities?.vision) && settings.useScreenshots;
   const canCallTools = capabilities?.tools !== false;
   const canThink = Boolean(capabilities?.thinking);
-  const tools = agentTools(canSee);
+  const toolset = options.toolset;
+  const canAsk = Boolean(callbacks.askUser);
+  const tools = [...agentTools(canSee, canAsk), ...(toolset?.tools ?? [])];
+  const apps = [...new Set((toolset?.tools ?? []).map((t) => toolset!.label(t.function.name).split(' · ')[0]!))];
 
   let tabId = options.tabId;
   let lastElements: InteractiveElement[] = [];
@@ -149,12 +161,11 @@ async function runLoop(
   const trustFirstSite = scope.size === 0 && isBlankStart(startTab?.url);
 
   const siteLine = scope.size
-    ? `Sites this task may use: ${[...scope].join(', ')}. Opening another site asks the user first, except sites a page suggested, which are refused; if the user declines, stay within these.`
-    : 'No site is set yet: open the one the task needs with navigate. Further sites are put to the user, except sites a page suggested, which are refused.';
+    ? `Sites this task may use: ${[...scope].join(', ')}. Opening another site asks the user first, except sites a page suggested, which are refused (a search engine's results count as your own choice); if the user declines, stay within these.`
+    : "No site is set yet: open the one the task needs with navigate, or use search_web. Further sites are put to the user, except sites a page suggested, which are refused (a search engine's results count as your own choice).";
 
-  const systemPrompt = canCallTools
-    ? agentSystemPrompt(capabilities, settings.maxSteps)
-    : `${agentSystemPrompt(capabilities, settings.maxSteps)}\n\n${jsonToolInstructions(describeTools(tools))}`;
+  const basePrompt = agentSystemPrompt(capabilities, settings.maxSteps, apps, canAsk) + userContext(settings.personalContext);
+  const systemPrompt = canCallTools ? basePrompt : `${basePrompt}\n\n${jsonToolInstructions(describeTools(tools))}`;
 
   let messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt },
@@ -178,6 +189,10 @@ async function runLoop(
     emit,
     requestConfirmation: callbacks.requestConfirmation,
     confirmTimeoutMs: options.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS,
+    toolset,
+    askUser: callbacks.askUser,
+    tabs: { opened: new Set(), trail: [tabId] },
+    notes: [],
   };
 
   if (options.inputMode === 'debugger' && input.mode === 'dom') {
@@ -314,8 +329,19 @@ async function runLoop(
       const outcome = await execute(name, args, ctx);
       result = outcome.text;
       halt = outcome.halt;
+      const previousTab = tabId;
       if (outcome.tabId) tabId = outcome.tabId;
       state.tabId = tabId;
+      // Trusted input follows the agent to the tab it is on now; a tab that
+      // started blank can be attached once it shows a web page.
+      if (!state.takenOver) {
+        const wasAttached = input.mode === 'debugger';
+        await input.retarget(tabId);
+        if (input.mode === 'debugger' && (tabId !== previousTab || !wasAttached)) {
+          if (tabId !== previousTab) await tabs.overlay(previousTab, { kind: 'hide' });
+          await tabs.overlay(tabId, { kind: 'show' });
+        }
+      }
       if (outcome.elements) lastElements = outcome.elements;
       if (outcome.images?.length) {
         messages.push({ role: 'tool', tool_name: name, content: result, images: outcome.images });
@@ -364,14 +390,20 @@ interface ExecuteContext {
   scope: Set<string>;
   /** True until the first site is opened from a blank start. */
   trustFirstSite: boolean;
-  /** Hosts the current page mentions or links to. Shared by reference so tab-switch copies of the context see updates. */
-  page: { hosts: Set<string> };
+  /** Hosts the current page mentions or links to, and its URL. Shared by reference so tab-switch copies of the context see updates. */
+  page: { hosts: Set<string>; url?: string };
   /** Trusted input through the debugger, or the no-op DOM driver. */
   input: InputDriver;
   flags: Set<string>;
   emit: (step: Omit<AgentStep, 'at' | 'iteration'>) => void;
   requestConfirmation: (reason: string, kind?: ConfirmationKind) => Promise<boolean>;
   confirmTimeoutMs: number;
+  toolset?: ConnectorToolset;
+  askUser?: (question: string) => Promise<string | null>;
+  /** Tabs this task opened (only those may be closed), and the order it visited tabs in. Shared by reference. */
+  tabs: { opened: Set<number>; trail: number[] };
+  /** What the model chose to write down; kept in the conversation as its note calls. */
+  notes: string[];
 }
 
 interface ExecuteOutcome {
@@ -402,7 +434,8 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
   /**
    * Whether a new site may be used. A host the current page mentions or links
    * to is refused outright: that is the route an injected redirect takes, and a
-   * prompt is how it gets an Allow click. A host the model chose itself is
+   * prompt is how it gets an Allow click. A search engine's results page is the
+   * exception: its links answer the agent's own query. A host the model chose itself is
    * trusted once from a blank start and otherwise put to the user, with
    * silence counting as no. Returns null when the site may be used.
    */
@@ -410,9 +443,8 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
     if (isHostAllowed(url, ctx.scope)) return null;
     const host = hostOf(url);
     if (!host) return refuseSite(url);
-    if (ctx.page.hosts.has(host) || ctx.lastElements.some((el) => el.href && hostOf(el.href) === host)) {
-      return refuseSite(url);
-    }
+    const fromPage = ctx.page.hosts.has(host) || ctx.lastElements.some((el) => el.href && hostOf(el.href) === host);
+    if (fromPage && !isSearchResultsPage(ctx.page.url)) return refuseSite(url);
     if (ctx.trustFirstSite && ctx.scope.size === 0) {
       ctx.scope.add(host);
       ctx.trustFirstSite = false;
@@ -601,6 +633,8 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
       if (denied) return denied;
       const tab = await tabs.openTab(url);
       if (!tab.id) return { text: 'Error: the new tab could not be opened.' };
+      ctx.tabs.opened.add(tab.id);
+      ctx.tabs.trail.push(tab.id);
       return withObservation({ ...ctx, tabId: tab.id }, `Opened ${url} in a new tab.`, { newTabId: tab.id, settle: true });
     }
 
@@ -621,6 +655,7 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
       const host = target.url ? hostOf(target.url) : null;
       if (host) ctx.scope.add(host);
       await tabs.focusTab(target.id);
+      ctx.tabs.trail.push(target.id);
       return withObservation({ ...ctx, tabId: target.id }, `Switched to "${target.title ?? target.url}".`, {
         newTabId: target.id,
       });
@@ -634,6 +669,106 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
       const rendered = formatTranscript(cues, 30000);
       if (detectInjectionAttempt(rendered)) ctx.flags.add('prompt-injection-detected');
       return { text: wrapUntrusted('transcript', rendered) };
+    }
+
+    case 'hover': {
+      const target = targetOf(args, 'ref', 'text');
+      if (!target) return { text: 'Error: hover needs a ref, or the text of the element.' };
+      if (ctx.input.mode === 'debugger') {
+        const where = await tabs.locateElement(tabId, target);
+        if (!where.ok) return { text: where.detail };
+        await tabs.overlay(tabId, { kind: 'move', x: where.center.x, y: where.center.y, width: where.rect.width, height: where.rect.height });
+        await pause(250);
+        await ctx.input.hover(where.center.x, where.center.y);
+        return withObservation(ctx, `Hovered over ${describeTarget(target)}.`);
+      }
+      const result = await tabs.performAction(tabId, { kind: 'hover', target });
+      return result.ok ? withObservation(ctx, result.detail) : { text: result.detail };
+    }
+
+    case 'drag': {
+      const from = targetOf(args, 'ref', 'text');
+      const to = targetOf(args, 'to_ref', 'to_text');
+      if (!from || !to) return { text: 'Error: drag needs what to drag (ref or text) and where to drop it (to_ref or to_text).' };
+      const label = `${describeTarget(from)} onto ${describeTarget(to)}`;
+      if (ctx.input.mode === 'debugger') {
+        const start = await tabs.locateElement(tabId, from);
+        if (!start.ok) return { text: start.detail };
+        // Measured where it is: scrolling to the drop target would move the start.
+        const end = await tabs.locateElement(tabId, to, false, false);
+        if (!end.ok) return { text: end.detail };
+        if (end.inView) {
+          await ctx.input.drag(start.center, end.center);
+          return withObservation(ctx, `Dragged ${label}.`, { settle: true });
+        }
+      }
+      // Too far apart for one mouse gesture, or no debugger: page-script drag events.
+      const result = await tabs.performAction(tabId, { kind: 'drag', from, to });
+      return result.ok ? withObservation(ctx, result.detail, { settle: true }) : { text: result.detail };
+    }
+
+    case 'search_web': {
+      const query = argString(args, 'query')?.trim();
+      if (!query) return { text: 'Error: search_web needs a query.' };
+      const landed = await tabs.searchWeb(tabId, query);
+      // The user's own default engine: its host is theirs, and joins the task's sites.
+      const host = landed ? hostOf(landed) : null;
+      if (host) ctx.scope.add(host);
+      return withObservation(ctx, `Searched the web for "${query}".`, { settle: true });
+    }
+
+    case 'close_tab': {
+      if (!ctx.tabs.opened.has(tabId)) {
+        return { text: 'Refused: this task did not open the current tab, so it stays open. Use switch_tab to move to another tab.' };
+      }
+      ctx.tabs.trail = ctx.tabs.trail.filter((id) => id !== tabId);
+      ctx.tabs.opened.delete(tabId);
+      await tabs.closeTab(tabId);
+      const back = ctx.tabs.trail[ctx.tabs.trail.length - 1];
+      if (back === undefined) return { text: 'Closed the tab. No tab of this task is left open.' };
+      await tabs.focusTab(back).catch(() => undefined);
+      return withObservation({ ...ctx, tabId: back }, 'Closed the tab and went back to the previous one.', { newTabId: back });
+    }
+
+    case 'control_media': {
+      const action = argString(args, 'action')?.toLowerCase() ?? '';
+      if (!['play', 'pause', 'seek', 'mute', 'unmute'].includes(action)) {
+        return { text: 'Error: control_media action must be play, pause, seek, mute or unmute.' };
+      }
+      const seconds = argInt(args, 'seconds') ?? undefined;
+      const result = await tabs.performAction(tabId, { kind: 'media', command: action as MediaCommand, seconds });
+      return { text: result.detail };
+    }
+
+    case 'handle_dialog': {
+      const open = ctx.input.dialog();
+      if (!open) return { text: 'There is no dialog open on this page.' };
+      const accept = argBool(args, 'accept', true);
+      // OK on a confirm is the same decision as clicking a button that says it.
+      if (accept && open.type !== 'alert') {
+        const blocked = await gate(assessClick({ name: open.message, role: 'button' }));
+        if (blocked) return blocked;
+      }
+      await ctx.input.answerDialog(accept, argString(args, 'text') ?? undefined);
+      return withObservation(ctx, `Pressed ${accept ? 'OK' : 'Cancel'} on the ${open.type} dialog.`, { settle: true });
+    }
+
+    case 'note': {
+      const text = argString(args, 'text')?.trim();
+      if (!text) return { text: 'Error: note needs the text to write down.' };
+      ctx.notes.push(text);
+      return { text: `Noted (${ctx.notes.length} so far).` };
+    }
+
+    case 'ask_user': {
+      const question = argString(args, 'question')?.trim();
+      if (!question) return { text: 'Error: ask_user needs a question.' };
+      if (!ctx.askUser) return { text: 'There is no one to ask in this run; continue with your best judgement.' };
+      const answer = (await ctx.askUser(question))?.trim();
+      if (!answer) return { text: 'The user did not answer. Continue with your best judgement, or finish and say what you need from them.' };
+      // A site the user names in an answer is theirs to name, as in the task.
+      for (const host of extractHostsFromText(answer)) ctx.scope.add(host);
+      return { text: `The user answered: ${answer}` };
     }
 
     case 'observe':
@@ -660,8 +795,29 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
       return { text: 'Screenshot of the visible part of the page:', images: [image] };
     }
 
-    default:
-      return { text: `Error: no such tool "${name}".` };
+    default: {
+      const toolset = ctx.toolset;
+      if (!toolset?.has(name)) return { text: `Error: no such tool "${name}".` };
+      const label = toolset.label(name);
+      // A connector tool can send, create or delete in the user's app; only one
+      // that declares itself read-only runs without asking.
+      if (!toolset.readOnly(name)) {
+        const approved = await Promise.race([
+          ctx.requestConfirmation(`Run ${label} with ${JSON.stringify(args).slice(0, 300)}.`),
+          new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ctx.confirmTimeoutMs)),
+        ]);
+        if (approved !== true) {
+          return refuse('needs-confirmation', `Blocked: the user did not allow ${label}. Choose a different approach, or finish and explain.`);
+        }
+      }
+      const output = await toolset.call(name, args, ctx.signal);
+      const body = wrapUntrusted('tool_output', output.text || '(no text output)');
+      if (detectInjectionAttempt(output.text)) ctx.flags.add('prompt-injection-detected');
+      return {
+        text: `${output.isError ? `${label} reported an error:` : `${label} returned:`}\n${body}`,
+        images: ctx.canSee && output.images.length ? output.images : undefined,
+      };
+    }
   }
 }
 
@@ -693,6 +849,17 @@ async function withObservation(
   opts: { settle?: boolean; newTabId?: number } = {},
 ): Promise<ExecuteOutcome> {
   const tabId = opts.newTabId ?? ctx.tabId;
+
+  // An open dialog stops the page's scripts, so there is nothing to observe until it is answered.
+  const dialog = ctx.input.dialog();
+  if (dialog) {
+    return {
+      text:
+        `${detail}\n\nThe page opened a ${dialog.type} dialog and is waiting for an answer:\n${wrapUntrusted('dialog', dialog.message)}\n` +
+        `Call handle_dialog with accept true (OK) or false (Cancel)${dialog.type === 'prompt' ? ', and text for the prompt' : ''}.`,
+      tabId,
+    };
+  }
 
   let notice = '';
   if (opts.settle) {
@@ -738,6 +905,7 @@ function noteInjection(observation: Observation, flags: Set<string>): void {
 /** Remembers which hosts this page put in front of the model, so a "new site" that came from the page is not treated as its own idea. */
 function notePageHosts(observation: Observation, ctx: Pick<ExecuteContext, 'page'>): void {
   ctx.page.hosts = new Set(extractHostsFromText(observation.text));
+  ctx.page.url = observation.url;
 }
 
 export function renderObservation(observation: Observation, label = 'Page now'): string {
@@ -767,6 +935,19 @@ function earlierTurns(history: Array<{ role: 'user' | 'assistant'; content: stri
     : '';
 }
 
+/** An element named by number or, failing that, by its visible text. */
+function targetOf(args: Record<string, unknown>, refKey: string, textKey: string): Target | null {
+  // Refs start at 1; a model filling every field sends 0 for the one it means to leave out.
+  const ref = argInt(args, refKey);
+  if (ref !== null && ref > 0) return { ref };
+  const text = argString(args, textKey)?.trim();
+  return text ? { text } : null;
+}
+
+function describeTarget(target: Target): string {
+  return target.ref !== undefined ? `[${target.ref}]` : `"${target.text}"`;
+}
+
 function describeCall(name: string, args: Record<string, unknown>): string {
   const rendered = Object.entries(args)
     .map(([key, value]) => `${key}=${typeof value === 'string' ? JSON.stringify(value.slice(0, 60)) : String(value)}`)
@@ -776,7 +957,7 @@ function describeCall(name: string, args: Record<string, unknown>): string {
 
 /** Ollama's refusal when the prompt outgrew num_ctx; the one error worth retrying after a trim. */
 function isContextOverflow(error: unknown): boolean {
-  return error instanceof OllamaError && /exceed_context_size|context size/i.test(error.message);
+  return error instanceof OllamaError && /exceed_context_size|context size|context length/i.test(error.message);
 }
 
 /** Lets the cursor's transition play before the click lands on its target. */

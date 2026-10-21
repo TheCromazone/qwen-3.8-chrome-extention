@@ -180,9 +180,19 @@ export interface AgentStep {
 
 export type RunMode = 'ask' | 'agent';
 
+/** Who serves the model: Ollama's own API, or any OpenAI-compatible /v1 server (LM Studio, llama.cpp, vLLM, OpenRouter). */
+export type Provider = 'ollama' | 'openai';
+
 export interface Settings {
+  provider: Provider;
   ollamaUrl: string;
+  /** Base URL of an OpenAI-compatible server, ending in /v1. */
+  apiUrl: string;
+  /** Bearer key for apiUrl. Kept in chrome.storage.local, never in synced settings. */
+  apiKey: string;
   model: string;
+  /** What the user has told the assistant about themselves; goes into both system prompts. */
+  personalContext: string;
   temperature: number;
   /**
    * Ollama caps context at 2048-4096 regardless of what the model supports, so
@@ -222,11 +232,17 @@ export interface Settings {
    * browser-internal pages) still apply.
    */
   bypassPermissions: boolean;
+  /** Ask the model for questions about each page when the chat is empty. A short local request per page. */
+  suggestQuestions: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  provider: 'ollama',
   ollamaUrl: 'http://localhost:11434',
+  apiUrl: 'http://localhost:1234/v1',
+  apiKey: '',
   model: 'qwen3.8:27b',
+  personalContext: '',
   temperature: 0.3,
   numCtx: 65536,
   reasoningEffort: 'low',
@@ -237,4 +253,5 @@ export const DEFAULT_SETTINGS: Settings = {
   useThinking: false,
   askBeforeRiskyActions: false,
   bypassPermissions: false,
+  suggestQuestions: true,
 };

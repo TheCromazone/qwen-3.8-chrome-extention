@@ -12,6 +12,7 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: 'qwen-selection', title: 'Ask Qwen about "%s"', contexts: ['selection'] });
     chrome.contextMenus.create({ id: 'qwen-page', title: 'Summarize this page with Qwen', contexts: ['page'] });
+    chrome.contextMenus.create({ id: 'qwen-image', title: 'Ask Qwen about this image', contexts: ['image'] });
   });
 });
 
@@ -20,13 +21,46 @@ chrome.runtime.onInstalled.addListener(() => {
  * allows that during a user gesture) and picks the prompt up from session
  * storage; the panel always runs it as a question, never through the router,
  * because selected text is page content and must not be able to start a task.
+ * An image is only attached; the user says what to ask about it.
  */
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (tab?.windowId === undefined) return;
   chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => undefined);
+  const at = Date.now();
+  if (info.menuItemId === 'qwen-image' && info.srcUrl) {
+    void chrome.storage.session.set({ pendingPrompt: { imageUrl: info.srcUrl, windowId: tab.windowId, at } });
+    return;
+  }
   const selection = (info.selectionText ?? '').trim().slice(0, 2000);
   const prompt = info.menuItemId === 'qwen-selection' && selection ? `Explain this: "${selection}"` : 'Summarize this page';
-  void chrome.storage.session.set({ pendingPrompt: { prompt, windowId: tab.windowId, at: Date.now() } });
+  void chrome.storage.session.set({ pendingPrompt: { prompt, windowId: tab.windowId, at } });
+});
+
+/**
+ * "q <message>" in the address bar, like typing @gemini there. The text is the
+ * user's own, so the panel routes it like anything typed into it. The panel
+ * must be opened inside the event, before any await, so the window comes from
+ * focus tracking rather than a lookup.
+ */
+let focusedWindow: number | undefined;
+chrome.windows.onFocusChanged.addListener((id) => {
+  if (id !== chrome.windows.WINDOW_ID_NONE) focusedWindow = id;
+});
+void chrome.windows.getLastFocused().then((w) => (focusedWindow ??= w.id), () => undefined);
+
+chrome.omnibox.setDefaultSuggestion({ description: 'Ask Qwen: %s' });
+chrome.omnibox.onInputEntered.addListener((text) => {
+  const prompt = text.trim();
+  if (!prompt) return;
+  const store = (windowId: number) =>
+    void chrome.storage.session.set({ pendingPrompt: { prompt, mode: 'auto', windowId, at: Date.now() } });
+  if (focusedWindow !== undefined) {
+    chrome.sidePanel.open({ windowId: focusedWindow }).catch(() => undefined);
+    store(focusedWindow);
+    return;
+  }
+  // A worker that just woke for this event has no focus yet: the prompt waits for the panel.
+  void chrome.windows.getLastFocused().then((w) => w.id !== undefined && store(w.id));
 });
 
 chrome.action.onClicked.addListener((tab) => {

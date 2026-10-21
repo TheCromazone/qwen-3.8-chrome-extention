@@ -71,6 +71,22 @@ button {
 
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 
+textarea {
+  width: 100%; margin-top: 4px; padding: 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: var(--fg); font: inherit; resize: vertical;
+}
+input[type="password"] { width: 100%; margin-top: 4px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; }
+
+.list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.item-head { display: flex; gap: 8px; align-items: center; }
+.item-head input.icon { width: 3.2em; text-align: center; flex: none; }
+.item-head input { margin-top: 0; }
+.item label { margin-top: 8px; font-size: 12px; }
+.item .row { margin-top: 8px; }
+.item textarea { font: 12.5px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+button.danger { color: var(--danger); }
+
 .probe, .saved { font-size: 12px; color: var(--muted); }
 .probe.is-ok, .saved.is-ok { color: var(--ok); }
 .probe.is-error { color: var(--danger); }
