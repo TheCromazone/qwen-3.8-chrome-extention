@@ -47,7 +47,7 @@ function encodePng(size, pixels) {
   ]);
 }
 
-/** A rounded square in the accent colour with a white "Q" ring and tail. */
+/** A rounded square in the accent colour with a white "O" ring, for Open. */
 function draw(size) {
   const px = Buffer.alloc(size * size * 4);
   const s = size;
@@ -76,23 +76,9 @@ function draw(size) {
       const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
       const ring = Math.min(clamp(ringOuter - d + 0.5, 0, 1), clamp(d - ringInner + 0.5, 0, 1));
       if (ring > 0) put(x, y, FG, ring * bgAlpha);
-
-      // The tail: a short diagonal stroke off the lower right of the ring.
-      const tail = strokeCoverage(x + 0.5, y + 0.5, cx + s * 0.08, cy + s * 0.08, cx + s * 0.30, cy + s * 0.30, s * 0.065);
-      if (tail > 0) put(x, y, FG, tail * bgAlpha);
     }
   }
   return px;
-}
-
-/** Anti-aliased coverage of a round-capped line segment. */
-function strokeCoverage(px, py, x1, y1, x2, y2, halfWidth) {
-  const vx = x2 - x1;
-  const vy = y2 - y1;
-  const lengthSq = vx * vx + vy * vy;
-  const t = lengthSq === 0 ? 0 : clamp(((px - x1) * vx + (py - y1) * vy) / lengthSq, 0, 1);
-  const distance = Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy));
-  return clamp(halfWidth - distance + 0.5, 0, 1);
 }
 
 function clamp(value, min, max) {

@@ -1,8 +1,8 @@
 {
-  "name": "qwen-chrome-extension",
+  "name": "open-source-model-browser-extension",
   "version": "0.2.0",
   "private": true,
-  "description": "A Chrome extension that answers questions about the current page and runs long autonomous browser tasks, powered by a local Qwen model served by Ollama.",
+  "description": "A Chrome extension that answers questions about the current page and runs long autonomous browser tasks, powered by a local open-source model served by Ollama.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",

@@ -5,10 +5,12 @@
  * reopening the panel shows what the last run did rather than a blank pane.
  *
  * There is no Ask / Agent switch: each message is routed by lib/route.ts. A
- * task is drawn as a timeline — a status ring per step, a connector that
- * lights up behind the agent — under a plan card, and it ends with a summary
- * and a Task done badge. The agent stays on the tab it started in; the chip
- * above the composer names that tab and jumps to it.
+ * task is drawn as a timeline — a "Thinking" step that becomes the action it
+ * chose, a connector that lights up behind the agent — under a plan card, and
+ * it ends with a summary and a Task done badge. While it runs the composer
+ * steers it: a message is queued and read before the next step. The agent
+ * stays on the tab it started in; the chip above the composer names that tab
+ * and jumps to it.
  */
 import { CONFIRM_TIMEOUT_MS, runAgent, type AgentResult } from '../lib/agent.ts';
 import { parseMentions, type App } from '../lib/apps.ts';
@@ -128,25 +130,6 @@ onSettingsChanged((next) => {
 function refreshBypassNote(): void {
   ui.bypassNote.hidden = !settings.bypassPermissions;
 }
-
-/* -------------------------------------------------------- magnetic buttons */
-
-/** Scatters a few particles around a button; the stylesheet springs them to its centre on hover. */
-function magnetize(button: HTMLButtonElement, count = 10): void {
-  if (button.dataset.magnetized) return;
-  button.dataset.magnetized = '1';
-  for (let i = 0; i < count; i++) {
-    const p = document.createElement('span');
-    p.className = 'mag-p';
-    const angle = (i / count) * Math.PI * 2 + Math.random() * 0.6;
-    const radius = 26 + Math.random() * 30;
-    p.style.setProperty('--px', `${Math.round(Math.cos(angle) * radius * 1.6)}px`);
-    p.style.setProperty('--py', `${Math.round(Math.sin(angle) * radius)}px`);
-    button.append(p);
-  }
-}
-
-for (const button of document.querySelectorAll<HTMLButtonElement>('button.mag')) magnetize(button);
 
 /* ---------------------------------------------------------------- rendering */
 
@@ -278,6 +261,8 @@ function thinkingBlock(answer: HTMLElement): { update: (text: string) => void; f
         answer.before(details);
       }
       body!.textContent = text;
+      // The newest reasoning is what is worth reading; the start scrolls away.
+      body!.scrollTop = body!.scrollHeight;
       scrollToEnd();
     },
     finish() {
@@ -320,12 +305,19 @@ function scrollToEnd(): void {
   ui.transcript.scrollTop = ui.transcript.scrollHeight;
 }
 
+const INPUT_PLACEHOLDER = ui.input.placeholder;
+const STEER_PLACEHOLDER = 'Steer the task: it reads this before its next step…';
+
+/** A task takes messages while it runs, as a coding harness does; a question does not. */
 function setRunning(running: boolean, agent = false): void {
-  ui.send.disabled = running;
+  const steerable = running && agent;
+  ui.send.disabled = running && !steerable;
+  ui.send.textContent = steerable ? 'Steer' : 'Send';
   ui.newChat.disabled = running;
   ui.stop.hidden = !running;
-  ui.takeover.hidden = !(running && agent);
-  ui.input.disabled = running;
+  ui.takeover.hidden = !steerable;
+  ui.input.disabled = running && !steerable;
+  ui.input.placeholder = steerable ? STEER_PLACEHOLDER : INPUT_PLACEHOLDER;
   if (!running) hideConfirm();
 }
 
@@ -333,18 +325,18 @@ function setRunning(running: boolean, agent = false): void {
 
 const ICON = {
   check: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg>',
-  clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>',
   cross: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
   dot: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5" fill="currentColor"/></svg>',
+  user: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.5c.8-2.4 2.7-3.5 5-3.5s4.2 1.1 5 3.5"/></svg>',
 };
 
 interface RunView {
   root: HTMLDivElement;
   steps: HTMLDetailsElement;
   list: HTMLDivElement;
-  /** The item for the action in flight. */
+  /** The item in flight: "Thinking" while the model reasons, then the action it chose. */
   live: HTMLDivElement | null;
-  /** The muted reasoning line under the live item, filled as tokens stream. */
+  /** The live item's reasoning, filled as tokens stream. */
   thought: HTMLDivElement | null;
 }
 
@@ -353,9 +345,15 @@ let view: RunView | null = null;
 function startRunView(task: string): void {
   const root = document.createElement('div');
   root.className = 'run';
+  const head = document.createElement('div');
+  head.className = 'run-head';
+  const orb = document.createElement('span');
+  orb.className = 'run-orb';
+  orb.setAttribute('aria-hidden', 'true');
   const title = document.createElement('div');
   title.className = 'run-title';
   title.textContent = task.length > 48 ? `${task.slice(0, 47)}…` : task;
+  head.append(orb, title);
   const steps = document.createElement('details');
   steps.className = 'steps';
   steps.open = true;
@@ -364,7 +362,7 @@ function startRunView(task: string): void {
   const list = document.createElement('div');
   list.className = 'tl';
   steps.append(summary, list);
-  root.append(title, steps);
+  root.append(head, steps);
   ui.transcript.append(root);
   view = { root, steps, list, live: null, thought: null };
   scrollToEnd();
@@ -386,14 +384,15 @@ function badge(text: string, variant: 'started' | 'done' | 'stopped'): void {
   scrollToEnd();
 }
 
-function timelineItem(title: string, status: 'live' | 'done' | 'refused' | 'note', at: number, description?: string): HTMLDivElement {
+function timelineItem(title: string, status: 'live' | 'done' | 'refused' | 'note' | 'steer', at: number, description?: string): HTMLDivElement {
   const item = document.createElement('div');
   item.className = `tl-item is-${status}`;
   const line = document.createElement('span');
   line.className = 'tl-line';
   const icon = document.createElement('span');
   icon.className = 'tl-icon';
-  icon.innerHTML = status === 'live' ? ICON.clock : status === 'done' ? ICON.check : status === 'refused' ? ICON.cross : ICON.dot;
+  // A live step's icon is the orb the stylesheet draws.
+  icon.innerHTML = { live: '', done: ICON.check, refused: ICON.cross, note: ICON.dot, steer: ICON.user }[status];
   const body = document.createElement('div');
   body.className = 'tl-body';
   const head = document.createElement('div');
@@ -419,10 +418,11 @@ function timelineItem(title: string, status: 'live' | 'done' | 'refused' | 'note
 function settleLiveStep(state: 'done' | 'refused', why?: string): void {
   if (!view?.live) return;
   const item = view.live;
-  item.classList.remove('is-live');
+  item.classList.remove('is-live', 'is-thinking');
   item.classList.add(`is-${state}`);
   const icon = item.querySelector<HTMLSpanElement>('.tl-icon');
   if (icon) icon.innerHTML = state === 'done' ? ICON.check : ICON.cross;
+  endThought(item, true);
   if (why) {
     const desc = document.createElement('div');
     desc.className = 'tl-desc';
@@ -433,14 +433,66 @@ function settleLiveStep(state: 'done' | 'refused', why?: string): void {
   view.thought = null;
 }
 
-function thoughtLine(): HTMLDivElement {
+/**
+ * Where the model's reasoning goes: under a live "Thinking" step that becomes
+ * the action it decides on, so a thought sits with the step it led to. The
+ * step before it is finished by then: its result is what the model is reading.
+ */
+function thoughtBody(at: number, streaming: boolean): HTMLDivElement {
   if (view?.thought) return view.thought;
-  const line = document.createElement('div');
-  line.className = 'tl-desc is-thought';
-  const body = view?.live?.querySelector('.tl-body');
-  (body ?? view?.list ?? ui.transcript).append(line);
-  if (view) view.thought = line;
-  return line;
+  settleLiveStep('done');
+  const item = timelineItem('Thinking', 'live', at);
+  item.classList.add('is-thinking');
+  const details = document.createElement('details');
+  details.className = 'tl-thought is-live';
+  details.open = true;
+  if (streaming) details.dataset.started = String(at);
+  const summary = document.createElement('summary');
+  summary.textContent = 'Thinking';
+  const body = document.createElement('div');
+  body.className = 'tl-thought-body';
+  details.append(summary, body);
+  item.querySelector('.tl-body')!.append(details);
+  (view?.list ?? ui.transcript).append(item);
+  if (view) {
+    view.live = item;
+    view.thought = body;
+  }
+  return body;
+}
+
+/** One streamed piece of reasoning, which the stylesheet brings in out of a blur. */
+function streamThought(token: string): void {
+  const body = thoughtBody(Date.now(), true);
+  const piece = document.createElement('span');
+  piece.className = 'tk';
+  piece.textContent = token;
+  body.append(piece);
+  body.scrollTop = body.scrollHeight;
+  scrollToEnd();
+}
+
+/** Stops a thought streaming: "Thought for 4s", plain text again, and folded away once its step is over. */
+function endThought(item: HTMLElement, fold: boolean): void {
+  const thought = item.querySelector<HTMLDetailsElement>('.tl-thought');
+  if (!thought) return;
+  if (thought.classList.contains('is-live')) {
+    thought.classList.remove('is-live');
+    const body = thought.querySelector('.tl-thought-body');
+    if (body) body.textContent = body.textContent;
+    const started = Number(thought.dataset.started);
+    thought.querySelector('summary')!.textContent = started
+      ? `Thought for ${Math.max(1, Math.round((Date.now() - started) / 1000))}s`
+      : 'Thought';
+  }
+  if (fold) thought.open = false;
+}
+
+/** A message the user sent mid-task, in the timeline where the agent reads it. */
+function steerItem(text: string, at: number, state: 'queued' | 'read'): HTMLDivElement {
+  const item = timelineItem(state === 'queued' ? 'You · waiting for the next step' : 'You', 'steer', at, text);
+  item.classList.add(`is-${state}`);
+  return item;
 }
 
 function note(text: string, status: 'note' | 'refused' = 'note'): void {
@@ -460,17 +512,35 @@ function renderStep(step: AgentStep): void {
     case 'plan':
       return; // the plan card draws it
     case 'thinking':
-      // Streamed tokens usually filled the line already; a full step only lands when nothing streamed.
+      // Streamed tokens usually filled it already; the whole step only lands when nothing streamed, or on a restored run.
       if (run.thought?.textContent) return;
-      thoughtLine().textContent = step.text;
+      thoughtBody(step.at, false).textContent = step.text;
       return;
     case 'tool_call': {
-      settleLiveStep('done');
       const human = humanizeStep(step.toolName ?? '', step.toolArgs ?? {}, step.target);
-      const item = timelineItem(human.title, 'live', step.at);
-      run.list.append(item);
-      run.live = item;
+      // The "Thinking" step becomes the action it decided on, its reasoning still open under it.
+      if (run.live?.classList.contains('is-thinking')) {
+        run.live.classList.remove('is-thinking');
+        run.live.querySelector('.tl-title')!.textContent = human.title;
+        endThought(run.live, false);
+      } else {
+        settleLiveStep('done');
+        run.live = timelineItem(human.title, 'live', step.at);
+        run.list.append(run.live);
+      }
       run.thought = null;
+      scrollToEnd();
+      return;
+    }
+    case 'steer': {
+      settleLiveStep('done');
+      // The oldest message still waiting is the one the agent just read; a restored run draws it afresh.
+      const queued = ui.transcript.querySelector<HTMLDivElement>('.tl-item.is-steer.is-queued');
+      const item = queued ?? steerItem(step.text, step.at, 'read');
+      item.classList.replace('is-queued', 'is-read');
+      item.querySelector('.tl-title')!.textContent = 'You';
+      run.list.append(item);
+      if (controller) setStatus('Working…');
       scrollToEnd();
       return;
     }
@@ -494,6 +564,8 @@ function renderStep(step: AgentStep): void {
       return;
     }
     case 'message':
+      // A reply in words instead of an action ends that round of thinking.
+      if (run.live?.classList.contains('is-thinking')) settleLiveStep('done');
       note(step.text);
       return;
     case 'error':
@@ -607,8 +679,6 @@ function requestConfirmation(description: string, kind: ConfirmationKind = 'acti
     : `${description} Allow it? It is declined on its own after ${seconds} seconds.`;
   ui.confirmAllow.replaceChildren(document.createTextNode(isSite ? 'Continue task' : 'Allow'));
   ui.confirmDeny.replaceChildren(document.createTextNode(isSite ? "Don't use this site" : 'Skip'));
-  delete ui.confirmAllow.dataset.magnetized;
-  magnetize(ui.confirmAllow);
   ui.confirm.hidden = false;
   postStatus('waiting');
   scrollToEnd();
@@ -672,13 +742,13 @@ interface PendingQuestion {
 let question: PendingQuestion | null = null;
 /** Longer than a confirmation: the user may have stepped away from a long task. */
 const QUESTION_TIMEOUT_MS = 5 * 60_000;
-const INPUT_PLACEHOLDER = ui.input.placeholder;
 
 function askUser(text: string): Promise<string | null> {
   addMessage('assistant', text).classList.add('question');
   ui.input.disabled = false;
   ui.send.disabled = false;
   ui.input.placeholder = 'Answer the question to carry on…';
+  ui.send.textContent = 'Answer';
   ui.input.focus();
   postStatus('waiting');
   setStatus('Waiting for your answer…');
@@ -690,10 +760,9 @@ function askUser(text: string): Promise<string | null> {
       resolve: (answer) => {
         clearTimeout(timer);
         question = null;
-        ui.input.placeholder = INPUT_PLACEHOLDER;
+        // Back to steering: the composer takes messages for the task again.
+        setRunning(Boolean(controller), true);
         if (controller) {
-          ui.input.disabled = true;
-          ui.send.disabled = true;
           postStatus('running');
           setStatus('Working…');
         }
@@ -708,6 +777,21 @@ function answerQuestion(text: string): void {
   addMessage('user', text);
   ui.input.value = '';
   question.resolve(text);
+}
+
+/* ---------------------------------------------------------------- steering */
+
+/** Messages typed while a task runs that it has not read yet; null when no task can take them. */
+let steerQueue: Array<{ text: string; node: HTMLDivElement }> | null = null;
+
+function queueSteer(text: string): void {
+  if (!steerQueue) return;
+  ui.input.value = '';
+  const node = steerItem(text, Date.now(), 'queued');
+  (view?.list ?? ui.transcript).append(node);
+  steerQueue.push({ text, node });
+  setStatus('Queued: the agent reads it before its next step.');
+  scrollToEnd();
 }
 
 let takeoverRequested = false;
@@ -813,12 +897,18 @@ async function refreshModelPicker(): Promise<void> {
     ...names.map((name) => {
       const option = document.createElement('option');
       option.value = name;
-      option.textContent = name;
+      option.textContent = modelLabel(name);
       return option;
     }),
   );
   ui.modelPick.value = settings.model;
   ui.modelPick.title = `Model: ${settings.model}`;
+}
+
+/** A model pulled from Hugging Face, "hf.co/owner/Nanbeige4.3-33B-i1-GGUF:i1-Q6_K", reads as "Nanbeige4.3-33B · Q6_K". */
+function modelLabel(name: string): string {
+  const hub = /^hf\.co\/[^/]+\/(.+?)(?:-i1)?-GGUF:(?:i1-)?(.+)$/i.exec(name);
+  return hub ? `${hub[1]} · ${hub[2]}` : name;
 }
 
 ui.modelPick.addEventListener('change', () => {
@@ -973,6 +1063,7 @@ async function runAgentTask(task: string, opts: RunOpts, extras: RunExtras): Pro
   runTab = { id: tab.id!, windowId: tab.windowId, title: tab.title ?? tab.url ?? 'this tab' };
   void refreshSharing();
   startRunView(task);
+  view!.root.classList.add('is-running');
   postStatus('running');
   // Bypass skips the plan card too: a plan nobody is asked to start is just delay.
   const showPlan = opts.plan ?? !settings.bypassPermissions;
@@ -1013,14 +1104,13 @@ async function runAgentTask(task: string, opts: RunOpts, extras: RunExtras): Pro
         },
         onToken: (token, kind) => {
           responded();
-          if (kind !== 'thinking' || !view?.live) return;
-          thoughtLine().textContent += token;
-          scrollToEnd();
+          if (kind === 'thinking') streamThought(token);
         },
         requestConfirmation,
         confirmPlan,
         checkpoint,
         askUser,
+        steer: () => (steerQueue?.splice(0) ?? []).map((s) => s.text),
       },
     );
 
@@ -1035,6 +1125,9 @@ async function runAgentTask(task: string, opts: RunOpts, extras: RunExtras): Pro
     return { answer: result.summary, result };
   } finally {
     responded();
+    // A stopped run leaves its last step in flight; it is over either way.
+    settleLiveStep('done');
+    view?.root.classList.remove('is-running');
     view = null;
     runTab = null;
     void refreshSharing();
@@ -1106,6 +1199,7 @@ async function run(text: string, runMode: RunMode | 'auto', opts: RunOpts = {}):
     addRoute(mode === 'ask' ? `Answering from this page${extras.pinned.length ? ` and ${extras.pinned.length} shared tab${extras.pinned.length === 1 ? '' : 's'}` : ''}` : `Running as a task${where ? ` in "${where}"` : ''}${using}`);
   }
   lastRequest = { text, mode };
+  steerQueue = mode === 'agent' ? [] : null;
   setRunning(true, mode === 'agent');
   setStatus(mode === 'ask' ? 'Reading the page…' : 'Working…');
   startJournal(text, mode);
@@ -1131,6 +1225,17 @@ async function run(text: string, runMode: RunMode | 'auto', opts: RunOpts = {}):
     takeoverRequested = false;
     spoken = false;
     setRunning(false);
+    // What the task ended before reading goes back in the box, to send as a follow-up.
+    const unread = steerQueue ?? [];
+    steerQueue = null;
+    if (unread.length) {
+      for (const { node } of unread) {
+        node.classList.replace('is-queued', 'is-unread');
+        node.querySelector('.tl-title')!.textContent = 'You · not read: the task ended first';
+      }
+      ui.input.value = unread.map((s) => s.text).join('\n');
+      setStatus('The task ended before it read your message, so it is back in the box. Send it to carry on.');
+    }
     ui.input.focus();
   }
 }
@@ -1144,7 +1249,8 @@ ui.composer.addEventListener('submit', (event) => {
     if (text) answerQuestion(text);
     return;
   }
-  if (!text || controller) return;
+  if (!text) return;
+  if (controller) return queueSteer(text);
   run(text, 'auto').catch(() => {
     /* already shown in the error banner */
   });

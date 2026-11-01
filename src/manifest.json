@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Qwen Browser Agent",
+  "name": "Open Source Model Browser Extension",
   "version": "0.2.0",
-  "description": "Ask questions about any page and delegate long browser tasks to a local Qwen model running on Ollama.",
+  "description": "Ask questions about any page and delegate long browser tasks to a local open-source model running on Ollama.",
   "minimum_chrome_version": "120",
   "permissions": [
     "activeTab",
@@ -27,12 +27,12 @@
   "options_page": "options/index.html",
   "omnibox": { "keyword": "q" },
   "action": {
-    "default_title": "Open Qwen Browser Agent"
+    "default_title": "Open Source Model Browser Extension"
   },
   "commands": {
     "_execute_action": {
       "suggested_key": { "default": "Ctrl+Shift+Y", "mac": "Command+Shift+Y" },
-      "description": "Open the Qwen side panel"
+      "description": "Open the side panel"
     }
   },
   "content_security_policy": {

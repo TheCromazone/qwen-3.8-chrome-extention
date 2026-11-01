@@ -157,7 +157,9 @@ export type AgentStepKind =
   | 'message'
   | 'error'
   | 'done'
-  | 'stopped';
+  | 'stopped'
+  /** A message the user sent while the task ran, as the model received it. */
+  | 'steer';
 
 /** What a confirmation is about: a risky same-site action, or opening a new site. */
 export type ConfirmationKind = 'action' | 'site';

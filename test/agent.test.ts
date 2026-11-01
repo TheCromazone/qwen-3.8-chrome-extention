@@ -467,6 +467,47 @@ describe('runAgent', () => {
     assert.equal(result.stopped, true);
     assert.ok(result.steps < 5, `should not have run every step, ran ${result.steps}`);
   });
+
+  test('reads what the user types mid-task before its next step, and before it finishes', async () => {
+    mock = await startMockOllama({
+      script: [
+        { toolCalls: [call('click', { ref: 3 })] },
+        { toolCalls: [call('finish', { summary: 'first answer' })] },
+        { toolCalls: [call('finish', { summary: 'second answer' })] },
+      ],
+    });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/' });
+    const queue: string[] = [];
+    const steered: string[] = [];
+    let finishes = 0;
+
+    const result = await runAgent(
+      {
+        task: 'find the cheapest walking boot',
+        tabId: 1,
+        settings: settings({ ollamaUrl: mock.url, askBeforeRiskyActions: false }),
+        capabilities: CAPABLE,
+        signal: new AbortController().signal,
+      },
+      {
+        onStep: (step) => {
+          // Typed while the click ran, then while the model was deciding to finish.
+          if (step.kind === 'tool_result') queue.push('only count boots under 100 pounds');
+          if (step.kind === 'tool_call' && step.toolName === 'finish' && ++finishes === 1) queue.push('and say the price');
+          if (step.kind === 'steer') steered.push(step.text);
+        },
+        requestConfirmation: async () => true,
+        steer: () => queue.splice(0),
+      },
+    );
+
+    assert.equal(result.summary, 'second answer', 'the message that came in at finish sent it back to work');
+    assert.deepEqual(steered, ['only count boots under 100 pounds', 'and say the price']);
+    const said = (i: number) => mock!.requests[i]?.messages.map((m) => m.content).join('\n') ?? '';
+    assert.match(said(1), /The user, while you were working: only count boots under 100 pounds/);
+    assert.match(said(2), /Not finished: the user sent a message/);
+    assert.match(said(2), /The user, while you were working: and say the price/);
+  });
 });
 
 describe('askAboutPage', () => {

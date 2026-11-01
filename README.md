@@ -1,7 +1,7 @@
-# Qwen Browser Agent
+# Open Source Model Browser Extension
 
 A Chrome extension that answers questions about the page you are on, and runs
-long browser tasks for you — powered by a Qwen model running locally on your own
+long browser tasks for you — powered by an open-source model (Qwen, Nanbeige, Gemma…) running locally on your own
 machine through [Ollama](https://ollama.com). Nothing leaves your computer.
 
 It covers what Chrome's "Ask Gemini" does (ask about this page, summarise it,
@@ -35,9 +35,16 @@ you can see where it is working from any other tab. The agent stays on that
 tab, screenshots it even when it is not on screen, and the chip above the
 composer names it and jumps to it. Every step is listed in the panel as a
 timeline in plain English ("Clicking "Reply"", "Typing "kettle" into "Search
-the shop"") with a ring that pulses on the one in flight, and the run ends with
-a summary and a Task done badge. Press Take over in the panel, or Escape in the
-page, to pause; dismiss Chrome's bar to stop it.
+the shop"") with an orb on the one in flight. The model's reasoning streams in
+under the step it leads to, then folds to "Thought for 4s"; open it to read it
+again. The run ends with a summary and a Task done badge. Press Take over in
+the panel, or Escape in the page, to pause; dismiss Chrome's bar to stop it.
+
+You can steer a running task the way you would a coding agent: type in the
+composer (the button reads Steer) and the agent reads your message before its
+next step, or before it finishes if it was about to. A site you name there joins
+the task, as it would in the task itself. A message the task ended before
+reading is put back in the composer for you to send as a follow-up.
 
 A task started from a new tab opens whichever site the model picks. Started on a
 page, it stays on that site plus any you named in the task ("compare this with
@@ -67,10 +74,10 @@ to you like any other.) New chat, in the header, starts over. On a long chat
 the oldest exchanges are dropped before the model's context window would
 overflow.
 
-Right-click a selection for **Ask Qwen about "…"**, or a page for **Summarize
-this page with Qwen**. These always run as questions: selected text is page
+Right-click a selection for **Ask about "…"**, or a page for **Summarize
+this page**. These always run as questions: selected text is page
 content, and it must not be able to start a task. Right-click an image for
-**Ask Qwen about this image** to attach it to the composer, or type
+**Ask about this image** to attach it to the composer, or type
 `q <anything>` in the address bar to send it to the panel.
 
 ## Everything Gemini in Chrome does, locally

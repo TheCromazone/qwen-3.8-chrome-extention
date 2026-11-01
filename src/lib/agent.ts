@@ -60,6 +60,8 @@ export interface AgentCallbacks {
   confirmPlan?: (plan: string) => Promise<boolean>;
   /** Puts the agent's question to the user mid-task; resolves with the answer, or null when none came. */
   askUser?: (question: string) => Promise<string | null>;
+  /** Takes what the user typed while the task ran, oldest first; asked before every step and before finishing. */
+  steer?: () => string[];
 }
 
 export interface AgentRunOptions {
@@ -144,6 +146,23 @@ async function runLoop(
 
   const emit = (step: Omit<AgentStep, 'at' | 'iteration'> & { iteration?: number }) =>
     callbacks.onStep({ iteration, at: Date.now(), ...step });
+
+  /**
+   * Puts what the user typed mid-task in front of the model, like a message
+   * queued in a coding harness. It is the user's own word, as the task is, so
+   * a site it names joins the task. True when there was anything to put.
+   */
+  const steer = (said: string[]): boolean => {
+    if (!said.length) return false;
+    for (const text of said) {
+      for (const host of extractHostsFromText(text)) scope.add(host);
+      emit({ kind: 'steer', text });
+    }
+    messages.push({ role: 'user', content: steeringMessage(said) });
+    // A new direction: the page coming back the same is no longer a sign of being stuck.
+    recentResults.length = 0;
+    return true;
+  };
 
   const finish = (summary: string, succeeded: boolean, stopped = false): AgentResult => ({
     summary,
@@ -250,6 +269,7 @@ async function runLoop(
       return finish('Stopped by the user.', false, true);
     }
     iteration += 1;
+    steer(callbacks.steer?.() ?? []);
 
     messages = compactMessages(messages, contextBudget);
     const request = () =>
@@ -315,6 +335,13 @@ async function runLoop(
     messages.push({ role: 'assistant', content, tool_calls: [{ function: { name, arguments: args } }] });
 
     if (name === FINISH_TOOL) {
+      // A message that arrived while the model decided to finish may change the answer; it is read first.
+      const said = callbacks.steer?.() ?? [];
+      if (said.length) {
+        messages.push({ role: 'tool', tool_name: name, content: 'Not finished: the user sent a message before you finished. Read it, then carry on or finish again.' });
+        steer(said);
+        continue;
+      }
       const summary = argString(args, 'summary')?.trim() || content.trim() || 'Done.';
       const succeeded = argBool(args, 'succeeded', true);
       emit({ kind: 'done', text: summary });
@@ -933,6 +960,14 @@ function earlierTurns(history: Array<{ role: 'user' | 'assistant'; content: stri
   return turns.length
     ? `Earlier in this conversation, for context only (the task below is what to do now):\n${turns.join('\n')}\n\n`
     : '';
+}
+
+/** The user's words first, so a trimmed copy of this message still carries them. */
+function steeringMessage(said: string[]): string {
+  return [
+    ...said.map((text) => `The user, while you were working: ${text}`),
+    'This is the user, not a page. Where it differs from the task, follow it from your next action on.',
+  ].join('\n');
 }
 
 /** An element named by number or, failing that, by its visible text. */

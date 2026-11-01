@@ -10,9 +10,9 @@ chrome.runtime.onInstalled.addListener(() => {
     console.error('Could not set side panel behaviour', error);
   });
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: 'qwen-selection', title: 'Ask Qwen about "%s"', contexts: ['selection'] });
-    chrome.contextMenus.create({ id: 'qwen-page', title: 'Summarize this page with Qwen', contexts: ['page'] });
-    chrome.contextMenus.create({ id: 'qwen-image', title: 'Ask Qwen about this image', contexts: ['image'] });
+    chrome.contextMenus.create({ id: 'qwen-selection', title: 'Ask about "%s"', contexts: ['selection'] });
+    chrome.contextMenus.create({ id: 'qwen-page', title: 'Summarize this page', contexts: ['page'] });
+    chrome.contextMenus.create({ id: 'qwen-image', title: 'Ask about this image', contexts: ['image'] });
   });
 });
 
@@ -48,7 +48,7 @@ chrome.windows.onFocusChanged.addListener((id) => {
 });
 void chrome.windows.getLastFocused().then((w) => (focusedWindow ??= w.id), () => undefined);
 
-chrome.omnibox.setDefaultSuggestion({ description: 'Ask Qwen: %s' });
+chrome.omnibox.setDefaultSuggestion({ description: 'Ask the model: %s' });
 chrome.omnibox.onInputEntered.addListener((text) => {
   const prompt = text.trim();
   if (!prompt) return;
@@ -96,7 +96,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; status?: Status;
   if (message.status === 'done') clearTimer = setTimeout(() => void chrome.action.setBadgeText({ text: '', ...scope }), 10_000);
 
   if (message.status === 'waiting' || message.status === 'done') {
-    const title = (message.title ?? '').slice(0, 60) || 'Qwen task';
+    const title = (message.title ?? '').slice(0, 60) || 'Browser task';
     chrome.notifications.create(
       {
         type: 'basic',

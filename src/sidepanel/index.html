@@ -3,12 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Qwen Browser Agent</title>
+    <title>Open Source Model Browser Extension</title>
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
   <body>
     <header class="bar">
-      <div class="brand"><span class="brand-mark">✦</span><span>Qwen</span></div>
+      <div class="brand"><span class="brand-mark">✦</span><span>Open Source Model</span></div>
       <div class="bar-actions">
         <button id="open-history" class="icon-button" type="button" title="Chat history" aria-label="Chat history" aria-expanded="false">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M2.5 2.5v2.5H5"/><path d="M8 5v3l2 1.5"/></svg>
@@ -29,8 +29,8 @@
     <div id="error" class="error-banner" role="alert" data-testid="qwen-error" hidden>
       <p id="error-text"></p>
       <div class="card-actions">
-        <button id="error-reload" type="button" class="mag">Reload extension</button>
-        <button id="error-retry" type="button" class="mag is-primary">Retry</button>
+        <button id="error-reload" type="button" class="aura">Reload extension</button>
+        <button id="error-retry" type="button" class="aura is-primary">Retry</button>
       </div>
     </div>
 
@@ -50,8 +50,8 @@
       <div class="card-head"><span id="confirm-icon" class="card-icon">!</span><span id="confirm-title">Allow this?</span></div>
       <p id="confirm-text"></p>
       <div class="card-actions">
-        <button id="confirm-deny" type="button" class="mag">Skip</button>
-        <button id="confirm-allow" type="button" class="mag is-primary">Allow</button>
+        <button id="confirm-deny" type="button" class="aura">Skip</button>
+        <button id="confirm-allow" type="button" class="aura is-primary">Allow</button>
       </div>
     </div>
 
@@ -60,16 +60,16 @@
       <p class="card-note">The agent picks the sites it needs. You can take over at any time.</p>
       <p id="plan-text"></p>
       <div class="card-actions">
-        <button id="plan-cancel" type="button" class="mag">Cancel</button>
-        <button id="plan-start" type="button" class="mag is-primary">Start task</button>
+        <button id="plan-cancel" type="button" class="aura">Cancel</button>
+        <button id="plan-start" type="button" class="aura is-primary">Start task</button>
       </div>
     </div>
 
     <div id="paused" class="card paused" hidden>
       <div class="card-head"><span class="card-icon">⏸</span><span>Paused · you are in control</span></div>
       <div class="card-actions">
-        <button id="paused-stop" type="button" class="mag">Stop</button>
-        <button id="paused-resume" type="button" class="mag is-primary">Resume</button>
+        <button id="paused-stop" type="button" class="aura">Stop</button>
+        <button id="paused-resume" type="button" class="aura is-primary">Resume</button>
       </div>
     </div>
 
@@ -104,9 +104,9 @@
           <option value="high">Deep</option>
         </select>
         <span id="context-note" class="context-note"></span>
-        <button id="takeover" type="button" class="mag" hidden>Take over</button>
-        <button id="stop" type="button" class="mag is-danger" hidden>Stop</button>
-        <button id="send" type="submit" class="mag is-primary" data-testid="qwen-send">Send</button>
+        <button id="takeover" type="button" class="aura" hidden>Take over</button>
+        <button id="stop" type="button" class="aura is-danger" hidden>Stop</button>
+        <button id="send" type="submit" class="aura is-primary" data-testid="qwen-send">Send</button>
       </div>
     </form>
 
