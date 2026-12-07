@@ -51,7 +51,7 @@ export interface ChatRequest {
   stream?: boolean;
   /**
    * Reasoning control. Ollama accepts a boolean, and newer builds accept an
-   * effort level. Qwen3.8 ships at the highest effort and overthinks routine
+   * effort level. Qwen ships at the highest effort and overthinks routine
    * steps badly, so we always send this explicitly rather than taking the default.
    */
   think?: boolean | ReasoningEffort;
@@ -127,6 +127,8 @@ export interface InteractiveElement {
   role: string;
   name: string;
   value?: string;
+  /** For a radio or checkbox: the question it answers. */
+  group?: string;
   /** Absolute http(s) destination for links, so a click can be scope-checked before it runs. */
   href?: string;
   /** Password and payment fields. The agent never types into these, whatever it is asked. */
@@ -198,8 +200,8 @@ export interface Settings {
   temperature: number;
   /**
    * Ollama caps context at 2048-4096 regardless of what the model supports, so
-   * this is always sent. Qwen3.8's native window is much larger; the practical
-   * ceiling is VRAM, not the model.
+   * this is always sent. Qwen4's native window is 1M; the practical ceiling is
+   * VRAM, not the model.
    */
   numCtx: number;
   /** Reasoning effort. Only sent to models that report the thinking capability. */
@@ -243,7 +245,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ollamaUrl: 'http://localhost:11434',
   apiUrl: 'http://localhost:1234/v1',
   apiKey: '',
-  model: 'qwen3.8:27b',
+  model: 'qwen4:35b-a3b',
   personalContext: '',
   temperature: 0.3,
   numCtx: 65536,

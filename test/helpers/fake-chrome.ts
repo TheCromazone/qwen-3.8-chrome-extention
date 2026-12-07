@@ -43,6 +43,11 @@ export interface FakeChrome {
   fireDialog: (type: string, message: string) => void;
   /** Queries passed to chrome.search.query. */
   searches: string[];
+  /** Tabs chrome.tabs.reload was called on. */
+  reloads: number[];
+  /** Tab groups made with chrome.tabs.group, titled by chrome.tabGroups.update. */
+  groups: Array<{ tabIds: number[]; title: string }>;
+  bookmarks: Array<{ id: string; url: string; title: string }>;
   restore: () => void;
 }
 
@@ -68,6 +73,10 @@ export function installFakeChrome(options: FakeChromeOptions): FakeChrome {
   let dom: DomHandle | null = null;
   let mountedTabId: number | null = null;
   const historyOf = new Map<number, string[]>();
+  const forwardOf = new Map<number, string[]>();
+  const reloads: number[] = [];
+  const groups: Array<{ tabIds: number[]; title: string }> = [];
+  const bookmarks: Array<{ id: string; url: string; title: string }> = [];
   const local: Record<string, unknown> = {};
   const session: Record<string, unknown> = {};
 
@@ -156,6 +165,22 @@ export function installFakeChrome(options: FakeChromeOptions): FakeChrome {
         return [];
       },
     },
+    tabGroups: {
+      async update(groupId: number, props: { title: string }) {
+        groups[groupId]!.title = props.title;
+      },
+    },
+    bookmarks: {
+      async search(query: { url: string }) {
+        return bookmarks.filter((b) => b.url === query.url);
+      },
+      async create(props: { url: string; title: string }) {
+        bookmarks.push({ id: String(bookmarks.length + 1), ...props });
+      },
+      async remove(id: string) {
+        bookmarks.splice(bookmarks.findIndex((b) => b.id === id), 1);
+      },
+    },
     tabs: {
       async query(info: { active?: boolean }) {
         return info.active ? tabs.filter((t) => t.active) : tabs;
@@ -179,6 +204,7 @@ export function installFakeChrome(options: FakeChromeOptions): FakeChrome {
         const tab = tabById(id);
         const previous = historyOf.get(id)?.pop();
         if (!previous) return;
+        forwardOf.set(id, [...(forwardOf.get(id) ?? []), tab.url]);
         tab.url = previous;
         tab.html = options.pages[previous] ?? '<html><body>Not found</body></html>';
         if (mountedTabId === id) {
@@ -186,6 +212,18 @@ export function installFakeChrome(options: FakeChromeOptions): FakeChrome {
           dom = null;
           mountedTabId = null;
         }
+      },
+      async goForward(id: number) {
+        const next = forwardOf.get(id)?.pop();
+        if (!next) throw new Error('Cannot find a next page in history.');
+        navigate(tabById(id), next);
+      },
+      async reload(id: number) {
+        reloads.push(id);
+      },
+      async group(info: { tabIds: number[] }) {
+        groups.push({ tabIds: info.tabIds, title: '' });
+        return groups.length - 1;
       },
       async create(props: { url: string }) {
         const tab: FakeTab = {
@@ -269,6 +307,9 @@ export function installFakeChrome(options: FakeChromeOptions): FakeChrome {
     tabs,
     debuggerCommands,
     searches,
+    reloads,
+    groups,
+    bookmarks,
     get attached() {
       return state.attachedTo !== null;
     },

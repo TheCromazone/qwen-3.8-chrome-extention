@@ -73,6 +73,32 @@ dialogs, frames, three-page HN research, separate tabs, a question to the user);
 the model answered the hover task from memory with the wrong name and claimed to
 have opened tabs it had not.
 
+## 2026-12-06: Chrome 158.0.8127.108
+
+Re-unpacked (`resources.pak` now holds 5,962 resources; 106 mention `glic`). The host
+moved to resource 19960 and shrank to 461,291 bytes. REA 6.4.0
+(`analyze-javascript-application`; `rea-agents@latest` refuses Node 24.11) gave evidence
+`ev_659b409bbfa78b3804d16831d33648493554cc6c5e5b284fc70e406be63dca37`, artifact sha256
+`1916d5aa…a915`: 1,340 functions, 603 distinct names, coverage partial as before.
+The mojo surface was enumerated with `/([A-Z]\w+)_(\w+)_ParamsSpec/`: 19 interfaces,
+`WebClientHandler` 83 methods, `AiOverlayTools` 24, `ActorHandler` 22, 25 feature flags.
+
+| Gemini in Chrome 158 (glic API) | Qwen before | Built 2026-12-06 |
+|---|---|---|
+| `AiOverlayTools.GoForward`, `ReloadPage` | back only | `go_forward`, `reload` |
+| `AiOverlayTools.AddBookmark`, `RemoveBookmark` | no | `bookmark` (add, or remove with `remove: true`), on the page the agent is on |
+| `AiOverlayTools.AnalyzeAndManageTabs` (new in 158) | list and switch; closed only its own tabs | `group_tabs` names a tab group; `close_tab` takes a number from `list_tabs`, and a tab the task did not open is closed only after the user allows it |
+| `ActorHandler.CreateActorTab`, `UpdateActorTaskStepProgress` (new) | `open_tab`, the step list | — |
+| `ClickElement`, `SetText`, `SelectOption`, `Scroll`, `FindAndHighlight`, `OpenUrl`, `OpenPage(query)` | `click`, `type_text`, `select_option`, `scroll`, `find_text`, `navigate`, `search_web` | — |
+| `AiOverlayTools.SetFullscreen` | no | not built |
+| `AiOverlayTools.TranslatePage` | `/translate` answers in the panel | not built in place: Chrome's translate bar has no extension API |
+| `GetSendTabToSelfDevices`, `SyncCookies`, `GeminiEnterpriseHandler` (sign-in tabs), `ExperimentalTriggeringClient` (`UploadEncryptedScreenshot`) | no | not built: no extension API for the first, and the rest exist to reach Google's servers |
+| `ActorClient.RequestToShowCredentialSelectionDialog`, autofill and Gmail OTP dialogs | no | not built, on purpose, as before |
+
+One bug surfaced while wiring the optional `index`: `argInt` read a missing argument as
+0 (`Number('')`), so `wait` with no `ms` waited 0 ms, and `control_media seek` with no
+`seconds` went to the start. A missing argument is now `null`.
+
 ## Design notes
 
 - **Providers.** `createClient(settings)` returns `OllamaClient` or `OpenAIClient`

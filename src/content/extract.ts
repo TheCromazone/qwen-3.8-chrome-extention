@@ -11,10 +11,30 @@ const CHROME_SELECTORS = [
   '[aria-hidden="true"]',
 ];
 
+/** Table cells are not here: a row reads as one line, its cells joined with " | ". */
 const BLOCK_TAGS = new Set([
-  'P', 'DIV', 'SECTION', 'ARTICLE', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'FIGCAPTION', 'DD', 'DT', 'TD', 'TH', 'BR', 'HR',
+  'P', 'DIV', 'SECTION', 'ARTICLE', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'FIGCAPTION', 'DD', 'DT', 'BR', 'HR',
   'IFRAME',
+  // Inline in HTML, but each is its own thing on screen: without a break a row of
+  // answer labels reads as one word ("YesNoMaybe"), and so does a dropdown's list.
+  'LABEL', 'BUTTON', 'OPTION',
 ]);
+
+/**
+ * A line standing where a picture is, for one big enough to be content: a
+ * chart, a diagram, a scanned table. The text cannot say what it shows, but
+ * leaving it out tells the model nothing is there. Thumbnails inside links
+ * and icons are not content; without layout nothing has a size and none is marked.
+ */
+function pictureLine(el: Element): string | null {
+  if (el.tagName !== 'IMG' && el.tagName !== 'CANVAS') return null;
+  const rect = el.getBoundingClientRect?.();
+  if (!rect || rect.width < 160 || rect.height < 90 || !isVisible(el)) return null;
+  if (el.closest('a[href],button,[role="button"],[role="link"]')) return null;
+  const kind = el.tagName === 'IMG' ? 'image' : 'canvas graphic';
+  const label = ['alt', 'aria-label', 'title'].map((a) => el.getAttribute(a)?.trim()).find(Boolean) ?? renderedText(el, 200);
+  return label ? `[${kind}: "${label}"]` : `[${kind} with no text description]`;
+}
 
 /**
  * Children as the page renders them: a shadow host shows its shadow tree, a
@@ -180,7 +200,8 @@ function extractLines(doc: Document, positions: boolean): TextLine[] {
 
   const flush = () => {
     const line = current.replace(/\s+/g, ' ').trim();
-    if (line) lines.push({ text: line, top, bottom });
+    // A row of empty cells is only its separators: a spacer in a layout table.
+    if (line && !/^[|\s]+$/.test(line)) lines.push({ text: line, top, bottom });
     current = '';
     measured = false;
   };
@@ -195,6 +216,13 @@ function extractLines(doc: Document, positions: boolean): TextLine[] {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
 
     const el = node as Element;
+    const picture = skip.has(el) ? null : pictureLine(el);
+    if (picture) {
+      flush();
+      const rect = el.getBoundingClientRect();
+      lines.push({ text: picture, top: rect.top + frameTop, bottom: rect.bottom + frameTop });
+      return;
+    }
     if (BLOCKED_TAGS.has(el.tagName) || skip.has(el) || !isVisible(el)) return;
 
     if (/^H[1-6]$/.test(el.tagName)) {
@@ -213,6 +241,8 @@ function extractLines(doc: Document, positions: boolean): TextLine[] {
     const block = BLOCK_TAGS.has(el.tagName) || el.tagName.includes('-');
     if (block) flush();
     if (el.tagName === 'LI') current += '- ';
+    // Every cell after a row's first, so an empty cell still holds its column.
+    if ((el.tagName === 'TD' || el.tagName === 'TH') && el.previousElementSibling) current += ' | ';
 
     const shift = positions && el.tagName === 'IFRAME' ? el.getBoundingClientRect().top : 0;
     frameTop += shift;

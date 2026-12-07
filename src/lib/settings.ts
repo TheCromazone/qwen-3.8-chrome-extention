@@ -44,7 +44,8 @@ export function coerceSettings(input: unknown): Settings {
     model,
     personalContext: typeof raw.personalContext === 'string' ? raw.personalContext.trim().slice(0, 2000) : '',
     temperature: clampNumber(raw.temperature, 0, 2, DEFAULT_SETTINGS.temperature),
-    numCtx: Math.round(clampNumber(raw.numCtx, 2048, 262144, DEFAULT_SETTINGS.numCtx)),
+    // Up to Qwen4's native 1M window; what fits is the machine's memory, not this cap.
+    numCtx: Math.round(clampNumber(raw.numCtx, 2048, 1048576, DEFAULT_SETTINGS.numCtx)),
     reasoningEffort:
       raw.reasoningEffort === 'low' || raw.reasoningEffort === 'medium' || raw.reasoningEffort === 'high'
         ? raw.reasoningEffort

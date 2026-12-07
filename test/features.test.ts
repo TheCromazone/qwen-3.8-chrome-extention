@@ -81,6 +81,7 @@ describe('page suggestions', () => {
   test("the model's suggestions are reduced to short one-line questions, and junk to nothing", () => {
     assert.deepEqual(cleanSuggestions('not json'), []);
     assert.deepEqual(cleanSuggestions('{"questions":"one"}'), []);
+    assert.deepEqual(cleanSuggestions('Here you go:\n```json\n{"questions": ["Who wrote it?"]}\n```'), ['Who wrote it?']);
     assert.deepEqual(cleanSuggestions(JSON.stringify({ questions: ['What is the refund\npolicy?', 4, 'x'.repeat(200), 'Who wrote it?', 'Why?', 'When?'] })), [
       'What is the refund policy?',
       'Who wrote it?',

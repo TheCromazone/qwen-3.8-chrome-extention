@@ -56,9 +56,12 @@ own query, so opening a result is put to you like the agent's own choice.
 Besides clicking and typing, the agent can hover (menus and text that only show
 under the mouse), drag (sliders, sortable lists, drop zones), answer a page's
 alert or confirm dialog, play, pause or seek the page's video, search the web
-with your default search engine, open and close its own tabs, and write notes
+with your default search engine, go back, forward and reload, open and close
+its own tabs, bookmark the page, and write notes
 as it goes, so a long task that visits many pages still has every fact when
-older pages are trimmed from its context. When a task is ambiguous it asks you
+older pages are trimmed from its context. Ask it to tidy a crowded window and
+it puts tabs into named groups; it can close a tab you had open too, but only
+after you allow it for that tab. When a task is ambiguous it asks you
 in the chat and carries on with your answer, rather than guessing or stopping;
 type the answer in the composer.
 
@@ -83,15 +86,17 @@ content, and it must not be able to start a task. Right-click an image for
 ## Everything Gemini in Chrome does, locally
 
 The feature list comes from Chrome itself: Gemini in Chrome is Chrome's
-built-in "glic" WebUI, and its host bundle in Chrome 155's `resources.pak` was
-unpacked and analysed with [REA](https://rea.tools/). The method-by-method
+built-in "glic" WebUI, and its host bundle in Chrome's `resources.pak` was
+unpacked and analysed with [REA](https://rea.tools/), first on Chrome 155 and
+again on 158. The method-by-method
 comparison is in
 [docs/superpowers/specs/2026-10-14-gemini-in-chrome-155-parity.md](docs/superpowers/specs/2026-10-14-gemini-in-chrome-155-parity.md).
 
 - **Models.** Pick any model your server has from the menu under the composer.
   A model that thinks gets a Fast / Balanced / Deep switch beside it. Besides
   Ollama, the extension talks to any OpenAI-compatible server — LM Studio,
-  llama.cpp, vLLM, Jan, or a hosted one like OpenRouter — set in settings.
+  llama.cpp, vLLM, Jan, Colibrì, or a hosted one like OpenRouter — set in
+  settings.
 - **Skills.** Type `/` for saved prompts: Summarize, Key takeaways, Explain
   simply, Translate, Draft a reply, Compare tabs, Fact check, Key moments.
   `/translate Spanish` fills the skill's `{input}`. Any answer has **Save as
@@ -129,26 +134,30 @@ comparison is in
 ## Requirements
 
 - Google Chrome 120 or newer.
-- [Ollama](https://ollama.com/download) installed and running.
-- A GPU with enough VRAM for the model. The default, `qwen3.8:27b`, is an 18 GB
-  download with a 256K native context and reports vision, tool calling and
-  thinking. It wants about 24 GB of VRAM; on a 32 GB card it runs comfortably
-  with a large context window. Other tags (MLX for Apple Silicon, higher
-  precision builds) are listed on [its Ollama page](https://ollama.com/library/qwen3.8).
+- [Ollama](https://ollama.com/download) 0.40.21 or newer, installed and
+  running. An older Ollama refuses the default model with "requires a newer
+  version of Ollama"; update it first.
+- A GPU with enough VRAM for the model. The default, `qwen4:35b-a3b`
+  (Qwen4-35B-A3B, Apache-2.0), is a 37 GB download with a 1M native context and
+  reports vision, tool calling and thinking. It is a mixture-of-experts model
+  with about 3B parameters active per token, so it is fast for its size.
+  Measured on an RTX 5090 at the default 64k context: 22 GB of VRAM, all of it
+  on the GPU, about 69 tokens a second written and 6,700 a second read. The
+  first answer after a cold load takes over a minute; the panel loads the
+  model when it opens so that wait is usually behind you. Other tags (MLX for
+  Apple Silicon, full precision) are on
+  [its Ollama page](https://ollama.com/library/qwen4/tags).
 
 ## Setup
 
 ### 1. Pull the model
 
 ```bash
-ollama pull qwen3.8:27b
+ollama pull qwen4:35b-a3b
 ```
 
-On an NVIDIA card, `qwen3.8:27b-mtp-q4_K_M` is the same 18 GB and noticeably
-faster (multi-token prediction, i.e. speculative decoding); the trade-off is that
-its output is no longer bit-for-bit reproducible, which is why the default stays
-on the plain tag. The full list of builds is on the
-[tags page](https://ollama.com/library/qwen3.8/tags).
+On a smaller card, `qwen3.8:27b` (18 GB, 256K context, the previous default)
+still works well; pick it from the model menu under the composer.
 
 Any Ollama model works — set the tag in the extension's settings. The extension
 asks Ollama what the model can do (`/api/show`) and adapts: screenshots are only
@@ -215,7 +224,7 @@ three. They are exposed in settings if you want to tune them:
 | --- | --- | --- |
 | Context window | 65,536 | Ollama caps context at 4,096 regardless of what the model supports, which silently truncates long pages. Lower this if the model spills out of VRAM. |
 | Page text per question | automatic | Sized from the context window (about 147,000 characters at 64k), so a whole long page reaches the model. A flat cap is the one strategy guaranteed to drop a fact near the bottom of a page. |
-| Reasoning effort | Low | Qwen3.8 ships at its highest effort and overthinks routine browsing steps badly. |
+| Reasoning effort | Low | Thinking models ship at their highest effort and overthink routine browsing steps badly. |
 | Keep model loaded | 30m | Ollama unloads the model after 5 minutes idle, making the next question slow to start. |
 
 Also worth knowing:
@@ -243,6 +252,28 @@ Also worth knowing:
   because a prompt on every submit made agent mode feel like a form to fill in.
   Turn it on for sites where a wrong click costs money. An unanswered prompt is
   declined after a minute, so a run never hangs on it.
+- **On an OpenAI-compatible server** the reasoning effort goes out as
+  `reasoning_effort`, and the quick requests (routing a message, the plan,
+  suggested questions) ask for no thinking with `enable_thinking: false`.
+  Servers disagree on which of these they take, and on JSON schemas, so one
+  that answers 400 is asked again without the field it refused, and is not
+  sent it again until the panel is reopened. Context size and model loading
+  are the server's own; set **Context window** here to what the server gives
+  the model, because the page text budget is sized from it.
+
+### Colibrì
+
+[Colibrì](https://github.com/JustVugg/colibri) serves mixture-of-experts models
+larger than the graphics card by keeping the experts the card cannot hold in
+RAM. `coli serve --model <dir>` listens on port 8000; in settings choose
+**OpenAI-compatible**, set the URL to `http://127.0.0.1:8000/v1`, and pick the
+model id that `coli status` prints. A key is needed only if the server was
+started with `COLI_API_KEY`. If it refuses the extension's requests, start it
+with `--cors-origin chrome-extension://<the extension's id>`.
+
+Its Qwen3.8 engine thinks unless told not to and refuses grammar constraints;
+the extension handles both as described above. This was written from Colibrì's
+API documentation and tested against a stand-in server, not a running Colibrì.
 
 ## Safety
 
@@ -334,7 +365,11 @@ There is a QA gauntlet on the `qa/ask-gemini-gauntlet` branch that drives the
 built extension through mocked pages against a scripted model, and
 `scripts/live.js` there runs the real model on real public sites (Wikipedia,
 Hacker News, DuckDuckGo, the-internet.herokuapp.com): hover, drag, dialogs,
-frames, multi-page and multi-tab research, and a question put to the user. Its test bridge
+frames, multi-page and multi-tab research, and a question put to the user.
+`scripts/forms.js` runs the real model through a local multi-step form built
+the awkward way (hidden inputs, ARIA radios, div cards and a div Next, facts on
+step one that later steps need, a chart that is only a picture) and judges it
+on the form's own state. Its test bridge
 (`window.__qwenGauntlet`) only exists when `chrome.storage.local` contains
 `{ gauntlet: true }`; in ordinary use it is not defined.
 
@@ -377,7 +412,29 @@ way Ctrl+F does. Past 150 controls the element list is the 150 nearest the
 viewport, not the first 150 in the page, which on a shop are header and menus.
 Web components are walked through their open shadow roots, a same-origin
 frame's text is read where the frame sits, and on app-shell pages (Gmail,
-Slack) scrolling moves the pane that actually scrolls.
+Slack) scrolling moves the pane that actually scrolls. `read_page` returns the
+whole page's text in one step when the task depends on a long passage.
+
+**Forms are listed the way they look, not the way they are built.** A styled
+radio or checkbox usually hides its real input (opacity 0, or one clipped pixel)
+and draws a label; the input is listed under the label's name and the click goes
+to the label. An answer card that is only a `div` with a script listener is
+listed as `clickable`, found by its pointer cursor. Every choice says whether it
+is chosen (`value="checked"`, from the input, from ARIA, or failing both from a
+class named for it), so the model can see a click took and does not click a
+checkbox off again. Options are grouped under the question they answer, taken
+from the legend, the ARIA group, or the text just above the first option, so
+the "Yes" under one question is not the "Yes" under the next. A table row is one
+line with ` | ` between cells, and a picture big enough to be content leaves
+`[image with no text description]` where it sits, which is the model's cue to
+take a screenshot of a chart the text cannot convey.
+
+**A click that cannot land is not reported as one.** Before a trusted click the
+live element is checked: a disabled control is refused with the likely reason
+(something before it is unanswered), and when a banner or sticky bar sits on
+top of the target the page's own click is used instead. A click that leaves the
+page reading exactly as before is told so once, rather than left for the model
+to repeat until the run is stopped as stuck.
 
 **Keys are trusted too.** Clicks and typing go through the debugger so sites
 treat them as the user's; so do key presses, because the suggestion lists on
@@ -419,8 +476,9 @@ model reports image support, and only when the model asks for one.
 - Hover and drag are trusted input through the debugger. Without it (another
   debugger holds the tab), they fall back to page-script events, which script
   listeners see but CSS `:hover` effects do not.
-- From Gemini's overlay tools, not built yet: translating the page in place,
-  bookmarks, Forward, Reload and fullscreen.
+- From Gemini's overlay tools, not built: translating the page in place
+  (Chrome's translate bar has no extension API; `/translate` answers in the
+  panel) and fullscreen.
 - Parts of Gemini in Chrome left out on purpose: reading one-time codes from
   Gmail and filling forms from Chrome's autofill data (both hand the model
   personal data from Chrome's stores), several tasks running at once, a
@@ -432,5 +490,7 @@ model reports image support, and only when the model asks for one.
   that only offers OAuth sign-in, or only runs over stdio, needs a local bridge
   (for example `npx mcp-remote` or `supergateway`).
 - An OpenAI-compatible server does not say what a model can do, so the
-  extension assumes tool calling and vision there; turn screenshots off in
-  settings for a text-only model.
+  extension assumes tool calling, vision and thinking there; turn screenshots
+  off in settings for a text-only model. A server that ignores the request not
+  to think, rather than refusing it, can spend a plan's short token budget on
+  reasoning and show "Could not make a plan".

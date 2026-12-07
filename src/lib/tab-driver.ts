@@ -204,6 +204,34 @@ export async function goBack(tabId: number): Promise<void> {
   await waitForLoad(tabId, 8000);
 }
 
+export async function goForward(tabId: number): Promise<void> {
+  await chrome.tabs.goForward(tabId);
+  await waitForLoad(tabId, 8000);
+}
+
+export async function reloadTab(tabId: number): Promise<void> {
+  await chrome.tabs.reload(tabId);
+  await waitForLoad(tabId);
+}
+
+/** Groups tabs under one title in the tab strip. */
+export async function groupTabs(tabIds: number[], title: string): Promise<void> {
+  const groupId = await chrome.tabs.group({ tabIds });
+  await chrome.tabGroups.update(groupId, { title });
+}
+
+/** Bookmarks a page, or removes every bookmark of it. False when there was nothing to change. */
+export async function setBookmark(url: string, title: string, on: boolean): Promise<boolean> {
+  const existing = await chrome.bookmarks.search({ url });
+  if (on) {
+    if (existing.length) return false;
+    await chrome.bookmarks.create({ url, title });
+    return true;
+  }
+  await Promise.all(existing.map((b) => chrome.bookmarks.remove(b.id)));
+  return existing.length > 0;
+}
+
 export async function openTab(url: string): Promise<chrome.tabs.Tab> {
   const tab = await chrome.tabs.create({ url, active: true });
   if (tab.id) await waitForLoad(tab.id);

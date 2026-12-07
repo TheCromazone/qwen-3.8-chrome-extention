@@ -46,6 +46,14 @@ export function humanizeStep(name: string, args: Record<string, unknown>, target
       return { title: `Opening ${siteOf(args)} in a new tab`, verb: 'Opening' };
     case 'go_back':
       return { title: 'Going back a page', verb: 'Opening' };
+    case 'go_forward':
+      return { title: 'Going forward a page', verb: 'Opening' };
+    case 'reload':
+      return { title: 'Reloading the page', verb: 'Opening' };
+    case 'bookmark':
+      return { title: args.remove === true ? 'Removing the bookmark' : 'Bookmarking the page', verb: 'Working' };
+    case 'group_tabs':
+      return { title: `Grouping tabs as ${quoted(args.title)}`, verb: 'Switching' };
     case 'scroll':
       return { title: `Scrolling ${String(args.direction ?? 'down')}`, verb: 'Scrolling' };
     case 'press_key':
@@ -54,6 +62,24 @@ export function humanizeStep(name: string, args: Record<string, unknown>, target
       return { title: `Looking for ${quoted(args.text)}`, verb: 'Looking' };
     case 'observe':
       return { title: 'Reading the page', verb: 'Reading' };
+    case 'read_page':
+      return { title: 'Reading the whole page', verb: 'Reading' };
+    case 'hover':
+      return { title: `Pointing at ${args.text ? quoted(args.text) : elementName(target, args)}`, verb: 'Looking' };
+    case 'drag':
+      return { title: `Dragging ${args.text ? quoted(args.text) : elementName(target, args)}`, verb: 'Dragging' };
+    case 'search_web':
+      return { title: `Searching the web for ${quoted(args.query)}`, verb: 'Searching' };
+    case 'close_tab':
+      return { title: 'Closing the tab', verb: 'Switching' };
+    case 'control_media':
+      return { title: `Video: ${String(args.action ?? 'control')}`, verb: 'Working' };
+    case 'handle_dialog':
+      return { title: `Answering the page's dialog with ${args.accept === false ? 'Cancel' : 'OK'}`, verb: 'Clicking' };
+    case 'note':
+      return { title: `Noting ${quoted(args.text)}`, verb: 'Noting' };
+    case 'ask_user':
+      return { title: 'Asking you a question', verb: 'Asking' };
     case 'wait':
       return { title: 'Waiting for the page', verb: 'Waiting' };
     case 'take_screenshot':

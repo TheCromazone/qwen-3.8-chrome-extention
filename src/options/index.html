@@ -90,7 +90,7 @@
         <h2>Generation</h2>
 
         <label for="numCtx">Context window (tokens)</label>
-        <input id="numCtx" type="number" min="2048" max="262144" step="1024" />
+        <input id="numCtx" type="number" min="2048" max="1048576" step="1024" />
         <p class="hint">
           Ollama caps context at 4096 unless this is set, which quietly truncates long pages.
           64k suits a 32&nbsp;GB card; lower it if the model spills out of VRAM.
@@ -102,7 +102,7 @@
           <option value="medium">Medium</option>
           <option value="high">High — slowest</option>
         </select>
-        <p class="hint">Qwen3.8 ships at the highest effort and overthinks routine steps.</p>
+        <p class="hint">Thinking models ship at the highest effort and overthink routine steps.</p>
 
         <label for="temperature">Temperature</label>
         <input id="temperature" type="number" min="0" max="2" step="0.05" />

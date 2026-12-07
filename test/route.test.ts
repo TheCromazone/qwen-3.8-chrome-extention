@@ -1,6 +1,6 @@
 import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { decideMode, guessMode } from '../src/lib/route.ts';
+import { decideMode, guessMode, readMode } from '../src/lib/route.ts';
 import { DEFAULT_SETTINGS } from '../src/lib/types.ts';
 import { startMockOllama, type MockOllama } from './helpers/mock-ollama.ts';
 
@@ -54,6 +54,15 @@ describe('decideMode', () => {
     // Ollama reloads the model when num_ctx changes: 14s for the router, then
     // 23s more for the request after it, measured on a 27B model.
     assert.equal(request.options?.num_ctx, DEFAULT_SETTINGS.numCtx, 'the router must not change the context size');
+  });
+
+  test('reads the choice from a reply no grammar shaped', () => {
+    assert.equal(readMode('```json\n{"mode": "agent"}\n```'), 'agent');
+    assert.equal(readMode('<think>the user might ask, but</think>{"mode":"agent"}'), 'agent');
+    assert.equal(readMode('{"mode": "agent'), 'agent', 'cut short by the token cap');
+    assert.equal(readMode('agent'), 'agent');
+    assert.equal(readMode('{"mode":"ask"}'), 'ask');
+    assert.equal(readMode(''), 'ask');
   });
 
   test('tells the model how the previous message was handled, for follow-ups', async () => {

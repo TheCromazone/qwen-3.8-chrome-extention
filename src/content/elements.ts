@@ -84,13 +84,66 @@ export function clearRegistry(): void {
   registry.clear();
 }
 
+/** Computed cursors, kept for one indexing pass: every element is asked once, and its children ask again. */
+const cursors = new Map<Element, string>();
+
+function cursorOf(el: Element): string {
+  let cursor = cursors.get(el);
+  if (cursor === undefined) {
+    cursor = el.ownerDocument.defaultView?.getComputedStyle?.(el).cursor ?? '';
+    cursors.set(el, cursor);
+  }
+  return cursor;
+}
+
+/**
+ * A box with no semantics that still takes clicks: an answer card, a div
+ * "button". A framework listener leaves no attribute to find, so the pointer
+ * cursor is the evidence. The cursor is inherited, so only the outermost such
+ * box counts, and one that wraps other controls is a container, not a control.
+ * ponytail: cursor heuristic; a clickable box styled with the default arrow is missed and needs hover or a screenshot.
+ */
+function takesClicks(el: Element): boolean {
+  if (cursorOf(el) !== 'pointer') return false;
+  const parent = renderedParent(el);
+  if (parent && cursorOf(parent) === 'pointer') return false;
+  // A label is clicked through its control, which is listed (or stands in for it, below).
+  if (el.tagName === 'LABEL' && (el as HTMLLabelElement).control) return false;
+  return el.closest(INTERACTIVE_SELECTOR) === null && el.querySelector(INTERACTIVE_SELECTOR) === null;
+}
+
 /** Matching elements in document order, including those inside open shadow roots. */
-function collectCandidates(root: Document | ShadowRoot, out: Element[]): Element[] {
+function collectCandidates(root: Document | ShadowRoot, out: Array<{ el: Element; pointer: boolean }>): Array<{ el: Element; pointer: boolean }> {
   for (const el of root.querySelectorAll('*')) {
-    if (el.matches(INTERACTIVE_SELECTOR)) out.push(el);
+    if (el.matches(INTERACTIVE_SELECTOR)) out.push({ el, pointer: false });
+    else if (takesClicks(el)) out.push({ el, pointer: true });
     if (el.shadowRoot) collectCandidates(el.shadowRoot, out);
   }
   return out;
+}
+
+function isChoiceInput(el: Element): el is HTMLInputElement {
+  return el.tagName === 'INPUT' && /^(radio|checkbox)$/i.test(el.getAttribute('type') ?? '');
+}
+
+/**
+ * What a person clicks when a page draws its own radio or checkbox: the real
+ * input is invisible or a pixel wide, and its label, or failing that the
+ * clickable box around it, is the thing on screen.
+ */
+function choiceStandIn(input: HTMLInputElement): Element | null {
+  const label = input.labels?.[0] ?? input.closest('label');
+  if (label) return label;
+  let node = renderedParent(input);
+  for (let depth = 0; node && depth < 3; depth++, node = renderedParent(node)) {
+    if (cursorOf(node) === 'pointer') return node;
+  }
+  return null;
+}
+
+/** The control a stand-in was listed for, so a click on the label still knows the input is disabled. */
+function controlOf(el: Element): Element {
+  return (el.tagName === 'LABEL' && (el as HTMLLabelElement).control) || el;
 }
 
 /**
@@ -101,46 +154,65 @@ function collectCandidates(root: Document | ShadowRoot, out: Element[]): Element
  */
 export function indexInteractiveElements(doc: Document, limit = 150, stats?: { truncated: boolean }): InteractiveElement[] {
   clearRegistry();
+  cursors.clear();
+  groups.clear();
   nextRef = 1;
 
   const view = doc.defaultView;
   const viewportHeight = view?.innerHeight ?? 0;
   const viewportWidth = view?.innerWidth ?? 0;
-  const empty = { top: 0, left: 0, bottom: 0, width: 0, height: 0 };
+  const empty = { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 };
+  const rectOf = (el: Element): typeof empty => el.getBoundingClientRect?.() ?? empty;
 
-  const candidates = collectCandidates(doc, []).map((el, order) => {
-    const rect = el.getBoundingClientRect?.() ?? empty;
+  const candidates = collectCandidates(doc, []).map(({ el, pointer }, order) => {
+    const rect = rectOf(el);
     const distance = rect.bottom < 0 ? -rect.bottom : rect.top > viewportHeight ? rect.top - viewportHeight : 0;
-    return { el, rect, order, distance };
+    return { el, pointer, rect, order, distance };
   });
   // Nearest first; the expensive visibility and naming checks then run only
   // until the list is full. Without layout every distance is 0: page order.
   candidates.sort((a, b) => a.distance - b.distance || a.order - b.order);
 
-  const chosen: Array<(typeof candidates)[number] & { name: string }> = [];
+  const chosen: Array<(typeof candidates)[number] & { name: string; target: Element }> = [];
   for (const candidate of candidates) {
     if (chosen.length >= limit) {
       if (stats) stats.truncated = true;
       break;
     }
-    const { el, rect } = candidate;
-    if (!isVisible(el) || !isVisibleChain(el) || redundantImage(el, rect)) continue;
+    const { el } = candidate;
+    let { rect } = candidate;
+    // `target` is what gets clicked and measured; `el` is what the entry describes.
+    let target = el;
+    if (isChoiceInput(el)) {
+      const standIn = choiceStandIn(el);
+      const standInRect = standIn ? rectOf(standIn) : empty;
+      // "A pixel wide" needs layout to judge; a parsed document has none and keeps the input.
+      const tiny = standInRect.width * standInRect.height > 0 && (rect.width < 8 || rect.height < 8);
+      // Parked at left: -9999px, the other way to hide one: no scroll ever reaches it.
+      const offPage = rect.right + (view?.scrollX ?? 0) < 0 || rect.bottom + (view?.scrollY ?? 0) < 0;
+      if (standIn && (tiny || offPage || !isVisible(el) || !isVisibleChain(el))) {
+        target = standIn;
+        rect = standInRect;
+      }
+    }
+    if (!isVisible(target) || !isVisibleChain(target) || redundantImage(el, rect)) continue;
     const name = accessibleName(el);
     // Unlabelled zero-size controls are noise the model cannot use.
     if (!name && rect.width * rect.height === 0) continue;
-    chosen.push({ ...candidate, name });
+    chosen.push({ ...candidate, rect, name, target });
   }
   chosen.sort((a, b) => a.order - b.order);
 
-  return chosen.map(({ el, rect, name }) => {
+  return chosen.map(({ el, pointer, rect, name, target }) => {
     const ref = nextRef++;
-    registry.set(ref, el);
+    registry.set(ref, target);
     return {
       ref,
       tag: el.tagName.toLowerCase(),
-      role: inferRole(el),
+      role: pointer ? 'clickable' : inferRole(el),
       name: name.slice(0, 160),
       value: readValue(el),
+      group: groupLabel(el),
       href: resolvedHref(el),
       sensitive: isSensitiveField(el) || undefined,
       center: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
@@ -149,6 +221,77 @@ export function indexInteractiveElements(doc: Document, limit = 150, stats?: { t
       disabled: isDisabled(el),
     };
   });
+}
+
+/** An element's aria-labelledby or aria-label, and nothing else. */
+function ariaName(el: Element): string {
+  const root = el.getRootNode() as Document | ShadowRoot;
+  const labelledBy = el.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    const text = labelledBy
+      .split(/\s+/)
+      .map((id) => (root.getElementById?.(id) ?? el.ownerDocument.getElementById(id))?.textContent ?? '')
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text) return text;
+  }
+  return el.getAttribute('aria-label')?.trim() ?? '';
+}
+
+/** Group labels found in one indexing pass, by the group's first option. */
+const groups = new Map<Element, string>();
+
+/**
+ * The question a radio or checkbox answers, so a "Yes" under one question can
+ * be told from the "Yes" under the next. Its fieldset's legend or its ARIA
+ * group's label; failing those, the text just above the group's first option,
+ * which is where a form with no markup for it puts the question.
+ */
+function groupLabel(el: Element): string | undefined {
+  const role = inferRole(el);
+  if (role !== 'radio' && role !== 'checkbox') return undefined;
+  const clip = (text: string) => (text.length > 120 ? `${text.slice(0, 119)}…` : text) || undefined;
+
+  const legend = el.closest('fieldset')?.querySelector('legend');
+  const legendText = legend ? renderedText(legend, 200) : '';
+  if (legendText) return clip(legendText);
+  const ariaGroup = el.closest('[role="radiogroup"],[role="group"]');
+  const ariaText = ariaGroup ? ariaName(ariaGroup) : '';
+  if (ariaText) return clip(ariaText);
+
+  const root = el.getRootNode() as Document | ShadowRoot;
+  const name = el.getAttribute('name');
+  // Same type as well as name: a framework's hidden twin of a checkbox shares its name and is not a second option.
+  const sameName = name && el.tagName === 'INPUT' ? root.querySelectorAll(`input[type="${role}"][name="${cssEscape(name)}"]`) : null;
+  // A checkbox on its own ("I agree") has no question above it, only whatever came before.
+  const first =
+    sameName && (role === 'radio' || sameName.length > 1)
+      ? sameName[0]!
+      : el.tagName !== 'INPUT' && role === 'radio'
+        ? (ariaGroup ?? el.parentElement)?.querySelector('[role="radio"]')
+        : null;
+  if (!first) return undefined;
+  if (!groups.has(first)) groups.set(first, textBefore(first, root));
+  return clip(groups.get(first)!);
+}
+
+/** The block of text that ends just before `first`, unless that text belongs to another control. */
+function textBefore(first: Element, root: Document | ShadowRoot): string {
+  const doc = first.ownerDocument;
+  // The body, not the document: walking back past it reaches the <title>.
+  const walker = doc.createTreeWalker(root === doc ? (doc.body ?? root) : root, NodeFilter.SHOW_TEXT);
+  // From the option's own label, so text inside it ahead of the input is not taken for the question.
+  walker.currentNode = first.closest('label') ?? first;
+  for (let node = walker.previousNode(); node; node = walker.previousNode()) {
+    const parent = node.parentElement;
+    if (!parent || !node.textContent?.trim() || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) continue;
+    // The previous question's last option, not a heading for this one.
+    if (parent.closest('label,button,a,select,option,[role="radio"],[role="checkbox"],[role="option"]')) return '';
+    const block = parent.closest('p,li,td,th,dt,dd,h1,h2,h3,h4,h5,h6,div,section');
+    return block && !block.contains(first) ? renderedText(block, 200) : node.textContent.replace(/\s+/g, ' ').trim();
+  }
+  return '';
 }
 
 function isVisibleChain(el: Element): boolean {
@@ -165,21 +308,8 @@ function isVisibleChain(el: Element): boolean {
 export function accessibleName(el: Element): string {
   // IDs and labels resolve within the element's own tree: a shadow root has its own.
   const root = el.getRootNode() as Document | ShadowRoot;
-  const byId = (id: string) => root.getElementById?.(id) ?? el.ownerDocument.getElementById(id);
-
-  const labelledBy = el.getAttribute('aria-labelledby');
-  if (labelledBy) {
-    const text = labelledBy
-      .split(/\s+/)
-      .map((id) => byId(id)?.textContent ?? '')
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (text) return text;
-  }
-
-  const ariaLabel = el.getAttribute('aria-label');
-  if (ariaLabel?.trim()) return ariaLabel.trim();
+  const aria = ariaName(el);
+  if (aria) return aria;
 
   const id = el.getAttribute('id');
   if (id) {
@@ -271,10 +401,29 @@ function readValue(el: Element): string | undefined {
   }
   if (el instanceof HTMLTextAreaElement) return el.value.slice(0, 120) || undefined;
   if (el instanceof HTMLSelectElement) return el.value || undefined;
+
+  // A control the page draws itself says what state it is in through ARIA.
+  const checked = el.getAttribute('aria-checked');
+  if (checked) return checked === 'true' ? 'checked' : checked === 'mixed' ? 'partly checked' : 'unchecked';
+  const pressed = el.getAttribute('aria-pressed');
+  if (pressed) return pressed === 'true' ? 'pressed' : 'not pressed';
+  if (el.getAttribute('aria-selected') === 'true') return 'selected';
+  const expanded = el.getAttribute('aria-expanded');
+  if (expanded) return expanded === 'true' ? 'expanded' : 'collapsed';
+  // ponytail: with no ARIA, a class named for the state is the only sign a person's
+  // eyes would have. A page that marks its choice by colour alone reads as unchosen
+  // here; a screenshot shows it.
+  const classes = el.getAttribute('class') ?? '';
+  const STATE = '(selected|checked|active|chosen)';
+  if (new RegExp(`(^|[\\s_-])${STATE}($|[\\s_-])`, 'i').test(classes) && !new RegExp(`(^|[\\s_-])(not|un|de|in)[-_]${STATE}`, 'i').test(classes)) {
+    return 'selected';
+  }
   return undefined;
 }
 
-function isDisabled(el: Element): boolean {
+/** Disabled, on the element itself or on the input its label stands in for. */
+export function isDisabled(target: Element): boolean {
+  const el = controlOf(target);
   if (el.getAttribute('aria-disabled') === 'true') return true;
   return 'disabled' in el && Boolean((el as { disabled?: boolean }).disabled);
 }
@@ -285,20 +434,24 @@ function isDisabled(el: Element): boolean {
  */
 export function formatElements(elements: InteractiveElement[], pageHost?: string): string {
   if (!elements.length) return '(no interactive elements found)';
-  return elements
-    .map((el) => {
-      const linkHost = el.href ? safeHost(el.href) : null;
-      const flags = [
-        el.inViewport ? null : 'offscreen',
-        el.disabled ? 'disabled' : null,
-        el.sensitive ? 'sensitive: never filled by the agent' : null,
-        el.value ? `value="${el.value}"` : null,
-        linkHost && pageHost && linkHost !== pageHost ? `leaves site: ${linkHost}` : null,
-      ].filter(Boolean);
-      const suffix = flags.length ? ` [${flags.join(', ')}]` : '';
-      return `[${el.ref}] ${el.role} "${el.name || '(unlabelled)'}"${suffix}`;
-    })
-    .join('\n');
+  const lines: string[] = [];
+  let group: string | undefined;
+  for (const el of elements) {
+    // Options are listed under the question they answer, named once.
+    if (el.group !== group && el.group) lines.push(`Options for "${el.group}":`);
+    group = el.group;
+    const linkHost = el.href ? safeHost(el.href) : null;
+    const flags = [
+      el.inViewport ? null : 'offscreen',
+      el.disabled ? 'disabled' : null,
+      el.sensitive ? 'sensitive: never filled by the agent' : null,
+      el.value ? `value="${el.value}"` : null,
+      linkHost && pageHost && linkHost !== pageHost ? `leaves site: ${linkHost}` : null,
+    ].filter(Boolean);
+    const suffix = flags.length ? ` [${flags.join(', ')}]` : '';
+    lines.push(`${el.group ? '  ' : ''}[${el.ref}] ${el.role} "${el.name || '(unlabelled)'}"${suffix}`);
+  }
+  return lines.join('\n');
 }
 
 function safeHost(url: string): string | null {

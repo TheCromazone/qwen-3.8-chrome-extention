@@ -5,7 +5,7 @@
  * two-value grammar, which is a few hundred milliseconds on a warm local model.
  */
 import { createClient } from './client.ts';
-import { collectStream } from './ollama.ts';
+import { collectStream, splitInlineThinking } from './ollama.ts';
 import type { ModelCapabilities, RunMode, Settings } from './types.ts';
 
 /** Imperatives that only make sense as actions in the browser. */
@@ -44,7 +44,7 @@ export function guessMode(text: string): RunMode | null {
   return null;
 }
 
-const ROUTER_PROMPT = `You route messages for a browser assistant. Reply with JSON only.
+const ROUTER_PROMPT = `You route messages for a browser assistant. Reply with JSON only: {"mode": "ask"} or {"mode": "agent"}.
 "ask": the user wants an answer, summary, draft or explanation based on the page they are looking at. Nothing on the page needs to be clicked or typed.
 "agent": the user wants something done in the browser: open a site, click, type into a form, search, buy, send, or carry out a multi-step task.
 A follow-up that refers back to the previous message ("do the same for the 12th", "now the other one") is handled the way that message was.`;
@@ -60,6 +60,16 @@ const ROUTE_SCHEMA = {
   properties: { mode: { type: 'string', enum: ['ask', 'agent'] } },
   required: ['mode'],
 };
+
+/**
+ * The model's choice. A server that cannot enforce the grammar may wrap the
+ * JSON in a code fence, cut it short, or answer with the bare word.
+ */
+export function readMode(content: string): RunMode {
+  const text = splitInlineThinking(content).content;
+  const found = /"mode"\s*:\s*"(ask|agent)"/.exec(text) ?? /\b(ask|agent)\b/.exec(text);
+  return found?.[1] === 'agent' ? 'agent' : 'ask';
+}
 
 export async function decideMode(
   text: string,
@@ -90,9 +100,7 @@ export async function decideMode(
       },
       signal,
     );
-    const { content } = await collectStream(stream);
-    const parsed = JSON.parse(content) as { mode?: string };
-    return parsed.mode === 'agent' ? 'agent' : 'ask';
+    return readMode((await collectStream(stream)).content);
   } catch {
     // An unreachable model is reported by the run itself; answering from the page is the safe default.
     return 'ask';

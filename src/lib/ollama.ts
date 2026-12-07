@@ -13,10 +13,13 @@ import type {
 
 export class OllamaError extends Error {
   readonly kind: 'unreachable' | 'cors' | 'http' | 'protocol';
-  constructor(kind: OllamaError['kind'], message: string) {
+  /** The HTTP status, where the caller needs to tell a refused request from a failed one. */
+  readonly status?: number;
+  constructor(kind: OllamaError['kind'], message: string, status?: number) {
     super(message);
     this.name = 'OllamaError';
     this.kind = kind;
+    this.status = status;
   }
 }
 

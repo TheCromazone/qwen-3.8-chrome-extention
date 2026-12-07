@@ -20,6 +20,17 @@ function overflowHint(message: string, raw: string): string {
     : message;
 }
 
+/**
+ * Fields a request works without. Servers differ on them: Colibrì's Qwen3.8
+ * engine refuses a JSON schema, OpenAI refuses enable_thinking, and some
+ * engines refuse reasoning_effort. A server that answers 400 is asked again
+ * without them.
+ */
+const OPTIONAL = ['response_format', 'enable_thinking', 'reasoning_effort'] as const;
+
+/** What each server and model refused, so only the first request pays to find out. Lives as long as the panel. */
+const refused = new Map<string, Set<string>>();
+
 export class OpenAIClient {
   private readonly baseUrl: string;
   private readonly apiKey: string;
@@ -47,9 +58,41 @@ export class OpenAIClient {
     }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new OllamaError('http', overflowHint(`${this.baseUrl} returned ${res.status}: ${text.slice(0, 400)}`, text));
+      throw new OllamaError('http', overflowHint(`${this.baseUrl} returned ${res.status}: ${text.slice(0, 400)}`, text), res.status);
     }
     return res;
+  }
+
+  /** Posts a chat request, dropping the optional fields this server refuses. */
+  private async complete(body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
+    const key = `${this.baseUrl} ${String(body.model)}`;
+    const known = new Set(refused.get(key));
+    const drop = (field: string) => {
+      // A model that cannot be told not to think needs room to finish thinking
+      // before it answers, so the short cap on a plan or a route goes with the switch.
+      if (field === 'enable_thinking' && field in body) delete body.max_tokens;
+      delete body[field];
+    };
+    for (const field of known) drop(field);
+    const post = () => this.send('/chat/completions', { method: 'POST', body: JSON.stringify(body), signal });
+    for (;;) {
+      try {
+        const res = await post();
+        if (known.size) refused.set(key, known);
+        return res;
+      } catch (error) {
+        const sent = OPTIONAL.filter((field) => field in body);
+        const refusal = error instanceof OllamaError && (error.status === 400 || error.status === 422) && !OVERFLOW.test(error.message);
+        if (!refusal || !sent.length) throw error;
+        // ponytail: a refusal that names no field drops all three, so the server
+        // loses the ones it would have taken. Drop one at a time if that bites.
+        const named = sent.filter((field) => error.message.includes(field));
+        for (const field of named.length ? named : sent) {
+          drop(field);
+          known.add(field);
+        }
+      }
+    }
   }
 
   /** Cheap reachability check used by the settings page. */
@@ -61,10 +104,11 @@ export class OpenAIClient {
 
   /**
    * There is no standard capability endpoint, so assume the most: a server
-   * that cannot take images or tools answers with a 400 that says so.
+   * that cannot take images or tools answers with a 400 that says so, and one
+   * that cannot take the thinking fields is asked again without them.
    */
   async capabilities(model: string, _signal?: AbortSignal): Promise<ModelCapabilities> {
-    return { model, vision: true, tools: true, thinking: false, raw: ['openai-compatible'], contextLength: null, parameterSize: null };
+    return { model, vision: true, tools: true, thinking: true, raw: ['openai-compatible'], contextLength: null, parameterSize: null };
   }
 
   /** The server owns model loading and context size; there is nothing to warm. */
@@ -77,7 +121,7 @@ export class OpenAIClient {
    * fragments, so they are assembled here and delivered whole on the done chunk.
    */
   async *chat(request: ChatRequest, signal?: AbortSignal): AsyncGenerator<ChatChunk> {
-    const res = await this.send('/chat/completions', { method: 'POST', body: JSON.stringify(toOpenAIRequest(request)), signal });
+    const res = await this.complete(toOpenAIRequest(request), signal);
     const { model } = request;
     const base = this.baseUrl;
     const calls: Array<{ name: string; args: string }> = [];
@@ -149,9 +193,14 @@ export class OpenAIClient {
 }
 
 function toOpenAIRequest(request: ChatRequest): Record<string, unknown> {
-  // ponytail: num_ctx, keep_alive and think have no OpenAI equivalent; the server's own settings apply.
+  // ponytail: num_ctx and keep_alive have no OpenAI equivalent; the server's own settings apply.
   const body: Record<string, unknown> = { model: request.model, messages: toOpenAIMessages(request.messages), stream: true };
   if (request.tools?.length) body.tools = request.tools;
+  // Without these a thinking model reasons at its default depth on every step,
+  // and a short max_tokens is spent before the answer starts. enable_thinking
+  // is Qwen's switch, which Colibrì reads; reasoning_effort is OpenAI's own.
+  if (request.think === false) body.enable_thinking = false;
+  else if (typeof request.think === 'string') body.reasoning_effort = request.think;
   if (request.format === 'json') body.response_format = { type: 'json_object' };
   else if (request.format) body.response_format = { type: 'json_schema', json_schema: { name: 'reply', schema: request.format, strict: false } };
   const options = request.options;

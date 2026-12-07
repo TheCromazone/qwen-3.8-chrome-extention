@@ -44,11 +44,17 @@ export function agentTools(canSee: boolean, canAsk = false): ToolSchema[] {
       text: { type: 'string', description: 'The text to look for.' },
     }, ['text']),
 
+    tool('read_page', 'Read the text of the whole page at once, not only the part near the scroll position. Use it for a long passage, article or table the task depends on.', {}),
+
     tool('navigate', 'Go to a URL in the current tab.', {
       url: { type: 'string', description: 'The full URL, including https://.' },
     }, ['url']),
 
     tool('go_back', 'Go back to the previous page in this tab, like the browser Back button.', {}),
+
+    tool('go_forward', 'Go forward again after go_back, like the browser Forward button.', {}),
+
+    tool('reload', 'Reload the current page, when it failed to load, looks stale or is stuck.', {}),
 
     tool('search_web', "Search the web with the user's default search engine, in the current tab.", {
       query: { type: 'string', description: 'What to search for.' },
@@ -58,9 +64,20 @@ export function agentTools(canSee: boolean, canAsk = false): ToolSchema[] {
       url: { type: 'string', description: 'The full URL, including https://.' },
     }, ['url']),
 
-    tool('close_tab', 'Close the current tab, if this task opened it, and return to the tab before it.', {}),
+    tool('close_tab', 'Close a tab: the current one, or another by its number from list_tabs. A tab this task did not open is closed only if the user agrees.', {
+      index: { type: 'integer', description: 'The tab number from list_tabs. Leave out to close the current tab.' },
+    }),
 
     tool('list_tabs', 'List the open tabs in this window, with their numbers.', {}),
+
+    tool('group_tabs', 'Put open tabs into one named tab group, to organise a crowded window. Call list_tabs first for the numbers.', {
+      indexes: { type: 'array', items: { type: 'integer' }, description: 'The tab numbers from list_tabs.' },
+      title: { type: 'string', description: 'A short name for the group.' },
+    }, ['indexes', 'title']),
+
+    tool('bookmark', "Add the current page to the user's bookmarks, or remove it from them.", {
+      remove: { type: 'boolean', description: 'true removes the bookmark instead of adding one. Defaults to false.' },
+    }),
 
     tool('switch_tab', 'Switch to an open tab by the number shown in list_tabs.', {
       index: { type: 'integer', description: 'The tab number from list_tabs.' },
@@ -180,8 +197,17 @@ export function coerceArgs(raw: unknown): Record<string, unknown> {
 
 export function argInt(args: Record<string, unknown>, key: string): number | null {
   const value = args[key];
-  const n = typeof value === 'number' ? value : Number(String(value ?? '').trim());
+  // Number('') is 0: an argument left out must not read as tab 0 or second 0.
+  if (value === undefined || value === null || String(value).trim() === '') return null;
+  const n = typeof value === 'number' ? value : Number(String(value).trim());
   return Number.isFinite(n) ? Math.trunc(n) : null;
+}
+
+/** A list of integers, as an array, a JSON string of one, or "1, 2, 3". */
+export function argIntList(args: Record<string, unknown>, key: string): number[] {
+  const value = args[key];
+  const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[^\d-]+/).filter(Boolean) : typeof value === 'number' ? [value] : [];
+  return items.map(Number).filter(Number.isInteger);
 }
 
 export function argString(args: Record<string, unknown>, key: string): string | null {

@@ -16,7 +16,7 @@ import { createClient } from './client.ts';
 import { compactMessages } from './context.ts';
 import type { ConnectorToolset } from './mcp.ts';
 import { agentSystemPrompt, jsonToolInstructions, userContext } from './prompts.ts';
-import { FINISH_TOOL, actionSchema, agentTools, argBool, argInt, argString, coerceArgs, describeTools } from './tools.ts';
+import { FINISH_TOOL, actionSchema, agentTools, argBool, argInt, argIntList, argString, coerceArgs, describeTools } from './tools.ts';
 import {
   assessClick,
   assessNavigation,
@@ -34,7 +34,7 @@ import {
 import { formatElements } from '../content/elements.ts';
 import { formatTranscript } from '../content/youtube.ts';
 import * as tabs from './tab-driver.ts';
-import type { MediaCommand } from '../content/actions.ts';
+import { DISABLED, type MediaCommand } from '../content/actions.ts';
 import type { Target } from '../content/page-agent.ts';
 import { DOM_INPUT, attachInputDriver, normalizeKey, type InputDriver } from './input-driver.ts';
 import type {
@@ -228,6 +228,7 @@ async function runLoop(
     lastElements = observation.elements;
     noteInjection(observation, flags);
     notePageHosts(observation, ctx);
+    ctx.page.rendered = renderObservation(observation);
     messages.push({ role: 'user', content: renderObservation(observation, 'Starting page') });
   } catch (error) {
     messages.push({
@@ -417,8 +418,8 @@ interface ExecuteContext {
   scope: Set<string>;
   /** True until the first site is opened from a blank start. */
   trustFirstSite: boolean;
-  /** Hosts the current page mentions or links to, and its URL. Shared by reference so tab-switch copies of the context see updates. */
-  page: { hosts: Set<string>; url?: string };
+  /** Hosts the current page mentions or links to, its URL, and how it last read. Shared by reference so tab-switch copies of the context see updates. */
+  page: { hosts: Set<string>; url?: string; rendered?: string };
   /** Trusted input through the debugger, or the no-op DOM driver. */
   input: InputDriver;
   flags: Set<string>;
@@ -521,15 +522,18 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
       if (ctx.input.mode === 'debugger') {
         const where = await tabs.locateElement(tabId, ref);
         if (!where.ok) return { text: where.detail };
+        if (where.disabled) return { text: DISABLED(ref) };
         await tabs.overlay(tabId, { kind: 'move', x: where.center.x, y: where.center.y, width: where.rect.width, height: where.rect.height });
         await pause(380);
-        await ctx.input.click(where.center.x, where.center.y);
+        // The mouse cannot reach an element with something on top of it; the page's own click can.
+        if (where.covered) await tabs.performAction(tabId, { kind: 'click', ref });
+        else await ctx.input.click(where.center.x, where.center.y);
         await tabs.overlay(tabId, { kind: 'pulse' });
         detail = `Clicked [${ref}].`;
       } else {
         detail = (await tabs.performAction(tabId, { kind: 'click', ref })).detail;
       }
-      return withObservation(ctx, detail, { settle: true });
+      return withObservation(ctx, detail, { settle: true, expectChange: true });
     }
 
     case 'type_text': {
@@ -551,8 +555,8 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
         if (where.sensitive) return credentialRefusal(ctx, ref, name, args);
         await tabs.overlay(tabId, { kind: 'move', x: where.center.x, y: where.center.y, width: where.rect.width, height: where.rect.height });
         await pause(380);
-        if (where.takesValue) {
-          // Trusted typing leaves a date or time picker empty; it is given its value instead.
+        if (where.takesValue || where.covered) {
+          // Trusted typing leaves a date or time picker empty, and cannot focus a field under something else; it is given its value instead.
           const result = await tabs.performAction(tabId, { kind: 'type', ref, text, submit });
           await tabs.overlay(tabId, { kind: 'pulse' });
           return withObservation(ctx, result.detail, { settle: submit });
@@ -629,6 +633,13 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
       return result.ok ? withObservation(ctx, result.detail) : { text: result.detail };
     }
 
+    case 'read_page': {
+      // ponytail: 24,000 characters, about a tenth of the default window; a longer page keeps its head and tail.
+      const page = await tabs.readPage(tabId, 24000, false);
+      if (detectInjectionAttempt(page.text)) ctx.flags.add('prompt-injection-detected');
+      return { text: `The whole page${page.truncated ? ' (its middle is cut; find_text reaches the rest)' : ''}:\n${wrapUntrusted('page_text', page.text)}` };
+    }
+
     case 'go_back': {
       try {
         await tabs.goBack(tabId);
@@ -636,6 +647,38 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
         return { text: 'Error: there is no earlier page in this tab to go back to.' };
       }
       return withObservation(ctx, 'Went back to the previous page.', { settle: true });
+    }
+
+    case 'go_forward': {
+      try {
+        await tabs.goForward(tabId);
+      } catch {
+        return { text: 'Error: there is no later page in this tab to go forward to.' };
+      }
+      return withObservation(ctx, 'Went forward a page.', { settle: true });
+    }
+
+    case 'reload': {
+      await tabs.reloadTab(tabId);
+      return withObservation(ctx, 'Reloaded the page.', { settle: true });
+    }
+
+    case 'bookmark': {
+      const tab = await chrome.tabs.get(tabId);
+      if (!tab.url) return { text: 'Error: this tab has no address to bookmark.' };
+      const remove = argBool(args, 'remove', false);
+      const changed = await tabs.setBookmark(tab.url, tab.title ?? tab.url, !remove);
+      if (remove) return { text: changed ? 'Removed this page from the bookmarks.' : 'This page was not bookmarked.' };
+      return { text: changed ? 'Bookmarked this page.' : 'This page is already bookmarked.' };
+    }
+
+    case 'group_tabs': {
+      const open = await tabs.listTabs();
+      const ids = argIntList(args, 'indexes').flatMap((i) => open[i]?.id ?? []);
+      const title = argString(args, 'title')?.trim() ?? '';
+      if (!ids.length) return { text: 'Error: group_tabs needs indexes from list_tabs.' };
+      await tabs.groupTabs(ids, title);
+      return { text: `Grouped ${ids.length} tab${ids.length === 1 ? '' : 's'} as "${title}".` };
     }
 
     case 'navigate': {
@@ -745,14 +788,28 @@ async function execute(name: string, args: Record<string, unknown>, ctx: Execute
     }
 
     case 'close_tab': {
-      if (!ctx.tabs.opened.has(tabId)) {
-        return { text: 'Refused: this task did not open the current tab, so it stays open. Use switch_tab to move to another tab.' };
+      const index = argInt(args, 'index');
+      const target = index === null ? await chrome.tabs.get(tabId) : (await tabs.listTabs())[index];
+      if (!target?.id) return { text: `Error: no tab at index ${index}. Call list_tabs to see what is open.` };
+      const closing = target.id;
+      // A tab the task did not open is the user's: closing it is theirs to allow, and silence is no.
+      if (!ctx.tabs.opened.has(closing)) {
+        const approved = await Promise.race([
+          ctx.requestConfirmation(`Closing "${(target.title || target.url || 'untitled').slice(0, 80)}", a tab you had open.`),
+          new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ctx.confirmTimeoutMs)),
+        ]);
+        if (approved !== true) {
+          return refuse('needs-confirmation', 'Refused: the user did not agree to close that tab, so it stays open. Use switch_tab to move to another tab.');
+        }
       }
-      ctx.tabs.trail = ctx.tabs.trail.filter((id) => id !== tabId);
-      ctx.tabs.opened.delete(tabId);
-      await tabs.closeTab(tabId);
-      const back = ctx.tabs.trail[ctx.tabs.trail.length - 1];
-      if (back === undefined) return { text: 'Closed the tab. No tab of this task is left open.' };
+      ctx.tabs.trail = ctx.tabs.trail.filter((id) => id !== closing);
+      ctx.tabs.opened.delete(closing);
+      await tabs.closeTab(closing);
+      if (closing !== tabId) return { text: `Closed the tab "${target.title ?? target.url}". Tab numbers have changed: call list_tabs again before using one.` };
+      // Back to where the task was; failing that, to whichever tab Chrome shows now.
+      const back = ctx.tabs.trail[ctx.tabs.trail.length - 1] ?? (await tabs.activeTab().catch(() => null))?.id;
+      if (back === undefined) return { text: 'Closed the tab. No tab is left open.' };
+      if (!ctx.tabs.trail.includes(back)) ctx.tabs.trail.push(back);
       await tabs.focusTab(back).catch(() => undefined);
       return withObservation({ ...ctx, tabId: back }, 'Closed the tab and went back to the previous one.', { newTabId: back });
     }
@@ -873,7 +930,7 @@ function credentialRefusal(ctx: ExecuteContext, ref: number, name: string, args:
 async function withObservation(
   ctx: ExecuteContext,
   detail: string,
-  opts: { settle?: boolean; newTabId?: number } = {},
+  opts: { settle?: boolean; newTabId?: number; expectChange?: boolean } = {},
 ): Promise<ExecuteOutcome> {
   const tabId = opts.newTabId ?? ctx.tabId;
 
@@ -915,8 +972,17 @@ async function withObservation(
     const observation = await tabs.observePage(tabId);
     noteInjection(observation, ctx.flags);
     notePageHosts(observation, ctx);
+    const rendered = renderObservation(observation);
+    // A click that changes nothing is told so once, here, rather than left for
+    // the model to repeat until the run is stopped as stuck.
+    if (opts.expectChange && rendered === ctx.page.rendered) {
+      notice +=
+        '\n\n[notice] The page reads exactly as it did before this click, so it may not have registered or was already in effect. ' +
+        'Do not repeat it unchanged: check whether your choice already shows as checked or selected, or take another route.';
+    }
+    ctx.page.rendered = rendered;
     return {
-      text: `${detail}${notice}\n\n${renderObservation(observation)}`,
+      text: `${detail}${notice}\n\n${rendered}`,
       tabId,
       elements: observation.elements,
     };

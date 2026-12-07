@@ -180,21 +180,58 @@ describe('tabs', () => {
     assert.ok(clicks.every((c) => c.tabId !== 1), 'the click went to the new tab, not the one the task started on');
   });
 
-  test('closes only tabs the task opened, then returns to the previous one', async () => {
+  test("closes its own tabs freely and the user's only when they agree", async () => {
     mock = await startMockOllama({
       script: [
         { toolCalls: [call('close_tab')] },
         { toolCalls: [call('open_tab', { url: 'https://shop.test/next' })] },
         { toolCalls: [call('close_tab')] },
+        { toolCalls: [call('close_tab', { index: 1 })] },
         { toolCalls: [call('finish', { summary: 'ok' })] },
       ],
     });
-    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/' });
-    await runAgent(runOptions('tidy up'), { onStep: () => {}, requestConfirmation: async () => true });
-    const [refused, , closed] = toolResults(mock);
-    assert.match(refused!, /did not open the current tab/);
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/', extraTabs: ['https://wiki.test/'] });
+    const asked: string[] = [];
+    // Declines the first ask (the start tab), allows the second (the wiki tab).
+    const requestConfirmation = async (reason: string) => asked.push(reason) > 1;
+    await runAgent(runOptions('tidy up'), { onStep: () => {}, requestConfirmation });
+    const [refused, , closed, other] = toolResults(mock);
+    assert.match(refused!, /did not agree to close that tab/);
     assert.match(closed!, /Closed the tab and went back/);
+    assert.match(other!, /Closed the tab "Wiki"/);
+    assert.equal(asked.length, 2, 'the tab the task opened closed without asking');
+    assert.match(asked[1]!, /Closing "Wiki", a tab you had open/);
     assert.deepEqual(chrome.tabs.map((t) => t.url), ['https://shop.test/']);
+  });
+
+  test('goes forward, reloads, groups tabs and bookmarks the page', async () => {
+    mock = await startMockOllama({
+      script: [
+        { toolCalls: [call('go_forward')] },
+        { toolCalls: [call('click', { ref: 2 })] },
+        { toolCalls: [call('go_back')] },
+        { toolCalls: [call('go_forward')] },
+        { toolCalls: [call('reload')] },
+        { toolCalls: [call('group_tabs', { indexes: '[0, 1]', title: 'Shopping' })] },
+        { toolCalls: [call('bookmark')] },
+        { toolCalls: [call('bookmark')] },
+        { toolCalls: [call('bookmark', { remove: true })] },
+        { toolCalls: [call('finish', { summary: 'ok' })] },
+      ],
+    });
+    chrome = installFakeChrome({ pages: PAGES, startUrl: 'https://shop.test/', extraTabs: ['https://wiki.test/'] });
+    await runAgent(runOptions('organise'), { onStep: () => {}, requestConfirmation: async () => true });
+    const [noForward, , , forward, reloaded, grouped, added, again, removed] = toolResults(mock);
+    assert.match(noForward!, /no later page/);
+    assert.match(forward!, /Went forward a page[\s\S]*shop\.test\/next/);
+    assert.match(reloaded!, /Reloaded the page/);
+    assert.deepEqual(chrome.reloads, [1]);
+    assert.match(grouped!, /Grouped 2 tabs as "Shopping"/);
+    assert.deepEqual(chrome.groups, [{ tabIds: [1, 2], title: 'Shopping' }]);
+    assert.match(added!, /Bookmarked this page/);
+    assert.match(again!, /already bookmarked/);
+    assert.match(removed!, /Removed this page from the bookmarks/);
+    assert.deepEqual(chrome.bookmarks, []);
   });
 });
 

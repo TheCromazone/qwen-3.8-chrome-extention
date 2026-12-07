@@ -3,7 +3,7 @@
  * extraction, observation and action commands over chrome.runtime messaging.
  */
 import { extractReadableText, getSelectionText, readableTextNear, trimToBudget } from './extract.ts';
-import { accessibleName, findByText, indexInteractiveElements, inferRole, isSensitiveField, resolveRef } from './elements.ts';
+import { accessibleName, findByText, indexInteractiveElements, inferRole, isDisabled, isSensitiveField, resolveRef } from './elements.ts';
 import { fetchTranscript, isYouTubeWatchPage } from './youtube.ts';
 import {
   clickRef,
@@ -12,6 +12,7 @@ import {
   findText,
   hoverElement,
   pressKey,
+  reachable,
   scrollIntoView,
   scrollPage,
   scrollProgress,
@@ -63,6 +64,10 @@ export type Located =
       takesValue: boolean;
       /** Its centre is inside the viewport, where trusted input can reach it. */
       inView: boolean;
+      /** Checked on the live node: the page may have enabled it since it was listed. */
+      disabled: boolean;
+      /** Something else is on top of its centre, so a click there would not reach it. */
+      covered: boolean;
     }
   | { ok: false; detail: string };
 
@@ -156,7 +161,9 @@ function locate(target: Target, focus: boolean, scroll: boolean): Located {
     (el as HTMLElement).focus?.({ preventScroll: true });
     if ('select' in el && typeof (el as HTMLInputElement).select === 'function') (el as HTMLInputElement).select();
   }
-  const center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  // A label is clicked near its left edge, where the drawn box is: its middle is
+  // often a link ("I agree to the terms"), and a click there follows the link.
+  const center = { x: rect.left + (el.tagName === 'LABEL' ? Math.min(14, rect.width / 2) : rect.width / 2), y: rect.top + rect.height / 2 };
   const view = el.ownerDocument.defaultView;
   return {
     ok: true,
@@ -165,6 +172,11 @@ function locate(target: Target, focus: boolean, scroll: boolean): Located {
     sensitive: isSensitiveField(el),
     takesValue: takesValue(el),
     inView: center.x >= 0 && center.y >= 0 && center.x <= (view?.innerWidth ?? 0) && center.y <= (view?.innerHeight ?? 0),
+    disabled: isDisabled(el),
+    // An element with no box has no centre to click either (a parsed document has no boxes at all, and is left alone).
+    covered:
+      (rect.width * rect.height === 0 && el.ownerDocument.documentElement.getBoundingClientRect().height > 0) ||
+      !reachable(el, center.x, center.y),
   };
 }
 

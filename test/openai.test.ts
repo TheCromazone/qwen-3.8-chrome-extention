@@ -126,6 +126,8 @@ describe('OpenAIClient', () => {
       assert.equal(body.temperature, 0.2);
       assert.equal(body.max_tokens, 20);
       assert.equal(body.top_p, 0.9);
+      assert.equal(body.reasoning_effort, 'low', 'the effort setting reaches the server');
+      assert.equal(body.enable_thinking, undefined);
       for (const key of ['options', 'think', 'keep_alive', 'format', 'num_ctx']) assert.equal(body[key], undefined, key);
 
       const screenshot = (text: string, url: string) => ({
@@ -172,6 +174,79 @@ describe('OpenAIClient', () => {
       assert.deepEqual(second?.body.response_format, { type: 'json_object' });
       assert.deepEqual(second?.body.messages, [{ role: 'user', content: 'hi' }]);
       assert.equal(second?.body.tools, undefined);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('asks again without a field the server refuses, and stops sending it', async () => {
+    // Colibrì's Qwen3.8 engine: thinking switches taken, grammar constraints refused by name.
+    const server = await serve((req, res) =>
+      req.body.response_format
+        ? res.writeHead(400, { 'Content-Type': 'application/json' }).end('{"error":{"message":"response_format: grammar constraints are not supported"}}')
+        : stream(res, sse(delta({ content: '{"mode":"agent"}' }, 'stop'), '[DONE]')),
+    );
+    try {
+      const route = () =>
+        collectStream(
+          new OpenAIClient(server.url).chat({
+            model: 'qwen3.8-flash-next',
+            think: false,
+            format: { type: 'object' },
+            options: { num_predict: 20 },
+            messages: [{ role: 'user', content: 'route' }],
+          }),
+        );
+      assert.equal((await route()).content, '{"mode":"agent"}');
+      assert.equal(server.requests.length, 2, 'refused once, then answered');
+      const retry = server.requests[1]?.body;
+      assert.equal(retry.response_format, undefined);
+      assert.equal(retry.enable_thinking, false, 'only the named field is dropped');
+      assert.equal(retry.max_tokens, 20);
+
+      await route();
+      assert.equal(server.requests.length, 3, 'the refusal is remembered for this server and model');
+      assert.equal(server.requests[2]?.body.response_format, undefined);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('a refusal that names no field drops them all, and the cap with the thinking switch', async () => {
+    const server = await serve((req, res) =>
+      'enable_thinking' in req.body
+        ? res.writeHead(400).end('{"error":{"message":"Unrecognized request argument"}}')
+        : stream(res, sse(delta({ content: 'plan' }, 'stop'), '[DONE]')),
+    );
+    try {
+      const collected = await collectStream(
+        new OpenAIClient(server.url).chat({ model: 'm', think: false, options: { num_predict: 160 }, messages: [{ role: 'user', content: 'plan' }] }),
+      );
+      assert.equal(collected.content, 'plan');
+      const retry = server.requests[1]?.body;
+      assert.equal(retry.enable_thinking, undefined);
+      assert.equal(retry.max_tokens, undefined, 'a model that will think anyway is not cut off mid-thought');
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('a refusal with nothing optional to drop is reported, not retried', async () => {
+    const server = await serve((_req, res) => res.writeHead(400).end('{"error":{"message":"images are not supported"}}'));
+    try {
+      await assert.rejects(
+        () => collectStream(new OpenAIClient(server.url).chat({ model: 'm', messages: [{ role: 'user', content: 'hi' }] })),
+        /images are not supported/,
+      );
+      assert.equal(server.requests.length, 1);
+      // And one that survives the retry is not remembered against the server.
+      await assert.rejects(() =>
+        collectStream(new OpenAIClient(server.url).chat({ model: 'm', think: 'low', messages: [{ role: 'user', content: 'hi' }] })),
+      );
+      await assert.rejects(() =>
+        collectStream(new OpenAIClient(server.url).chat({ model: 'm', think: 'low', messages: [{ role: 'user', content: 'hi' }] })),
+      );
+      assert.equal(server.requests[3]?.body.reasoning_effort, 'low', 'still sent: the refusal was about something else');
     } finally {
       await server.close();
     }
@@ -361,7 +436,7 @@ describe('OpenAIClient', () => {
       model: 'm',
       vision: true,
       tools: true,
-      thinking: false,
+      thinking: true,
       raw: ['openai-compatible'],
       contextLength: null,
       parameterSize: null,

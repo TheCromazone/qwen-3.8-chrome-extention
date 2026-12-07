@@ -14,7 +14,9 @@
     "downloads",
     "notifications",
     "contextMenus",
-    "search"
+    "search",
+    "bookmarks",
+    "tabGroups"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {

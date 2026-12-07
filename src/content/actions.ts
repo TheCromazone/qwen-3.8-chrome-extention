@@ -3,7 +3,7 @@
  * `ref` from the element index, and every action dispatches the same event
  * sequence a real user would produce so framework-bound inputs update.
  */
-import { isSensitiveField, resolveRef } from './elements.ts';
+import { isDisabled, isSensitiveField, resolveRef } from './elements.ts';
 import { NON_TEXT_TAGS, renderedChildren, renderedParent } from './extract.ts';
 
 export interface ActionResult {
@@ -21,6 +21,28 @@ function missing(ref: number): ActionResult {
   );
 }
 
+/** A click on a disabled control does nothing; saying "clicked" would send the model on as if it had. */
+export const DISABLED = (ref: number): string =>
+  `[${ref}] is disabled, so it was not clicked. The page will not take it yet: something before it is probably unanswered or not filled in.`;
+
+/**
+ * Whether a click at the element's centre would reach it. A banner, a sticky
+ * bar or a dialog on top takes the click instead, and so does empty space when
+ * the element's box is not where its ink is; either way nothing happens and
+ * nothing says why. Without layout there is nothing to hit-test: reachable.
+ */
+export function reachable(el: Element, x: number, y: number): boolean {
+  let hit = el.ownerDocument.elementFromPoint?.(x, y) ?? null;
+  while (hit?.shadowRoot) {
+    const inner = hit.shadowRoot.elementFromPoint?.(x, y) ?? null;
+    if (!inner || inner === hit) break;
+    hit = inner;
+  }
+  if (!hit) return true;
+  for (let node: Element | null = hit; node; node = renderedParent(node)) if (node === el) return true;
+  return false;
+}
+
 export function scrollIntoView(el: Element): void {
   el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' as ScrollBehavior });
 }
@@ -28,9 +50,7 @@ export function scrollIntoView(el: Element): void {
 export function clickRef(ref: number): ActionResult {
   const el = resolveRef(ref);
   if (!el) return missing(ref);
-  if ('disabled' in el && (el as { disabled?: boolean }).disabled) {
-    return fail(`Element ${ref} is disabled and cannot be clicked.`);
-  }
+  if (isDisabled(el)) return fail(DISABLED(ref));
 
   scrollIntoView(el);
   const target = el as HTMLElement;

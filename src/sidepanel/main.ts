@@ -142,7 +142,8 @@ const WAITING = 'Waiting for the model: it may be loading, or busy with another 
 
 /**
  * Says so when the model has not responded for a few seconds, which is a load
- * (15-25s for a 27B model) or Ollama serving someone else, not a hang. Returns
+ * (15-25s for a 27B model, over a minute cold for Qwen4-35B) or Ollama serving
+ * someone else, not a hang. Returns
  * the function to call once it responds.
  */
 function slowModelHint(): () => void {
