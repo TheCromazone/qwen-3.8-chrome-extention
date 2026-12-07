@@ -1,0 +1,464 @@
+:root {
+  --bg: #ffffff;
+  --fg: #1b1b1f;
+  --muted: #5f6368;
+  --line: #e3e3e7;
+  --accent: #3b5bdb;
+  --accent-fg: #ffffff;
+  --user-bg: #eef1fb;
+  --tool-bg: #f5f5f7;
+  --danger: #b3261e;
+  --warn-bg: #fff4e5;
+  --warn-line: #f0b429;
+  --ok: #146c2e;
+  --ok-bg: #dff5e3;
+  /* The aura: what is alive on screen (buttons, the running task, the step in flight) wears these. */
+  --aura-1: #5b7cff;
+  --aura-2: #a35bff;
+  --aura-3: #22c3ee;
+  --aura-4: #ff5fa2;
+  --aura-stops: var(--aura-1), var(--aura-2), var(--aura-4), var(--aura-3), var(--aura-1);
+}
+
+/* An angle each animated element turns on its own; not inherited, so a spinning card does not restyle its contents every frame. */
+@property --aura { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+@keyframes aura-spin { to { --aura: 360deg; } }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17181c;
+    --fg: #e6e6ea;
+    --muted: #a0a3ab;
+    --line: #2c2e35;
+    --accent: #7b92ff;
+    --accent-fg: #0f1013;
+    --user-bg: #23283a;
+    --tool-bg: #1e2026;
+    --danger: #f2b8b5;
+    --warn-bg: #2d2413;
+    --warn-line: #f0b429;
+    --ok: #8fe0a4;
+    --ok-bg: #163d22;
+    --aura-1: #7b92ff;
+    --aura-2: #c084fc;
+    --aura-3: #38d6ff;
+    --aura-4: #ff7ab8;
+  }
+}
+
+* { box-sizing: border-box; }
+
+/* Classes that set display (.mag, .sharing) would otherwise override the attribute. */
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* ------------------------------------------------------------ chrome */
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand { display: flex; align-items: center; gap: 6px; font-weight: 600; letter-spacing: .01em; }
+.brand-mark { color: var(--accent); }
+
+.icon-button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+.icon-button:hover { background: var(--tool-bg); }
+.icon-button:disabled { opacity: .4; cursor: default; background: transparent; }
+.icon-button svg { display: block; width: 16px; height: 16px; }
+.bar-actions { display: flex; align-items: center; gap: 2px; }
+
+.status { margin: 0; padding: 0 12px; color: var(--muted); font-size: 12px; min-height: 0; }
+.status:not(:empty) { padding: 8px 12px; }
+.status.is-error { color: var(--danger); }
+
+.error-banner {
+  margin: 0 12px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 12px;
+  background: var(--tool-bg);
+  color: var(--danger);
+  font-size: 13px;
+  animation: card-in 220ms cubic-bezier(.2,.8,.2,1) both;
+}
+.error-banner p { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.divider { text-align: center; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); line-height: 0; margin: 8px 0; }
+
+/* -------------------------------------------------------- transcript */
+.transcript { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+
+.msg { white-space: pre-wrap; overflow-wrap: anywhere; animation: card-in 200ms ease both; }
+.msg.user { background: var(--user-bg); padding: 8px 10px; border-radius: 12px 12px 4px 12px; align-self: flex-end; max-width: 90%; }
+.msg.assistant { padding: 2px 0; }
+/* A question the running task is waiting on: marked so it reads as a request, not an answer. */
+.msg.assistant.question {
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  border-radius: 12px 12px 12px 4px; padding: 8px 10px; align-self: flex-start; max-width: 90%;
+}
+.msg.error { color: var(--danger); border: 1px solid var(--danger); border-radius: 8px; padding: 6px 10px; }
+
+/* An empty chat shows suggestions instead; the transcript stays in the tree for its live region. */
+.transcript:empty { flex: 0 0 auto; padding: 0; }
+.empty-state { display: none; }
+.transcript:empty + .empty-state {
+  display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  padding: 24px 16px; text-align: center; animation: card-in 260ms cubic-bezier(.2,.8,.2,1) both;
+}
+.empty-mark { font-size: 28px; line-height: 1; color: var(--accent); margin-bottom: 4px; }
+.empty-title { margin: 0; font-weight: 600; }
+.empty-sub { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.empty-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 340px; }
+.chip {
+  font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--fg); cursor: pointer; transition: border-color 160ms ease, background 160ms ease;
+}
+.chip:hover, .chip:focus-visible { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); outline: none; }
+
+/* Answers are markdown, built node by node (see markdown.ts). */
+.msg.md { white-space: normal; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 8px; }
+.md h3, .md h4, .md h5, .md h6 { margin: 12px 0 6px; line-height: 1.3; }
+.md h3 { font-size: 16px; }
+.md h4 { font-size: 15px; }
+.md h5, .md h6 { font-size: 14px; }
+.md ul, .md ol { margin: 0 0 8px; padding-left: 20px; }
+.md li { margin: 2px 0; }
+.md li > ul, .md li > ol { margin: 2px 0 0; }
+.md code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; background: var(--tool-bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.md pre { margin: 0 0 8px; padding: 10px; background: var(--tool-bg); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
+.md pre code { background: none; border: 0; padding: 0; white-space: pre; }
+.md blockquote { margin: 0 0 8px; padding: 2px 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+.md a { color: var(--accent); text-underline-offset: 2px; overflow-wrap: anywhere; }
+.md-table { overflow-x: auto; margin: 0 0 8px; }
+.md table { border-collapse: collapse; font-size: 13px; }
+.md th, .md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+.md th { background: var(--tool-bg); font-weight: 600; }
+.md .ts {
+  font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; padding: 0 6px; border-radius: 999px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, var(--bg)); color: var(--accent);
+}
+.md .ts:hover, .md .ts:focus-visible { background: color-mix(in srgb, var(--accent) 18%, var(--bg)); outline: none; }
+
+.msg-actions { display: flex; gap: 6px; margin-top: -6px; }
+.text-button { font: inherit; font-size: 11px; color: var(--muted); background: none; border: 0; padding: 2px 6px; border-radius: 4px; cursor: pointer; }
+.text-button:hover, .text-button:focus-visible { color: var(--fg); background: var(--tool-bg); outline: none; }
+
+/* The model's reasoning above an answer: "Thinking…" while it streams. */
+.thinking, .tl-thought { font-size: 12px; color: var(--muted); }
+.thinking summary, .tl-thought > summary { cursor: pointer; list-style: none; width: max-content; }
+.thinking summary::-webkit-details-marker, .tl-thought > summary::-webkit-details-marker { display: none; }
+.thinking summary::before, .tl-thought > summary::before { content: '▸ '; display: inline-block; transition: transform 160ms ease; }
+.thinking[open] summary::before, .tl-thought[open] > summary::before { transform: rotate(90deg); }
+.thinking.is-live summary { animation: breathe 1.3s ease-in-out infinite; }
+
+/* Reasoning is read, not skimmed past: body-size text at near-full contrast, on a panel of its own. */
+.thinking > div, .tl-thought-body {
+  margin-top: 6px; padding: 8px 11px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--aura-2) 16%, var(--line));
+  background: color-mix(in srgb, var(--aura-1) 5%, var(--tool-bg));
+  color: color-mix(in srgb, var(--fg) 84%, var(--bg));
+  font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 16em; overflow-y: auto; scrollbar-width: thin;
+}
+
+/* The line that says what the panel decided to do with a message. */
+.route { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; font-size: 11px; color: var(--muted); animation: card-in 200ms ease both; }
+.route .brand-mark { font-size: 12px; }
+
+/* ------------------------------------------------------------- cards */
+.card {
+  margin: 0 12px 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--tool-bg);
+  border-radius: 12px;
+  animation: card-in 220ms cubic-bezier(.2,.8,.2,1) both;
+}
+.card.confirm.is-site { border-color: var(--warn-line); background: var(--warn-bg); }
+.card-head { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 6px; }
+.card-icon { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--accent-fg); font-size: 12px; }
+.card-note { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.card p { margin: 0 0 10px; }
+.card-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+@keyframes card-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+
+/* ---------------------------------------------------------------- run */
+.run {
+  position: relative; display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 12px 10px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg);
+  transition: border-color 700ms ease, box-shadow 700ms ease; animation: card-in 260ms cubic-bezier(.2,.8,.2,1) both;
+}
+/* While the task runs an aura travels round its edge, and settles when it ends. */
+.run::before {
+  content: ''; position: absolute; inset: -1px; padding: 1.5px; border-radius: inherit; pointer-events: none;
+  background: conic-gradient(from var(--aura), var(--aura-stops));
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude;
+  opacity: 0; transition: opacity 700ms ease;
+}
+.run.is-running { border-color: transparent; box-shadow: 0 12px 40px -20px color-mix(in srgb, var(--aura-2) 80%, transparent); }
+.run.is-running::before { opacity: 1; animation: aura-spin 4s linear infinite; }
+.run-head { display: flex; align-items: center; gap: 10px; }
+.run-title { font-weight: 600; min-width: 0; }
+.run-orb {
+  position: relative; flex: none; width: 18px; height: 18px; border-radius: 50%; opacity: .6;
+  background: radial-gradient(circle at 34% 30%, rgb(255 255 255 / .85), transparent 45%), conic-gradient(from var(--aura), var(--aura-stops));
+}
+.run.is-running .run-orb { opacity: 1; animation: aura-spin 3s linear infinite, orb-breathe 3s ease-in-out infinite; }
+.run.is-running .run-orb::after {
+  content: ''; position: absolute; inset: -6px; border-radius: 50%; z-index: -1;
+  background: conic-gradient(from var(--aura), var(--aura-stops)); filter: blur(9px); opacity: .7;
+  animation: aura-spin 3s linear infinite reverse;
+}
+@keyframes orb-breathe { 50% { transform: scale(.84); } }
+.run-note { color: var(--muted); font-size: 12px; margin: 0; }
+.run-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; width: max-content; animation: pop 260ms cubic-bezier(.2,.8,.2,1) both; }
+.run-badge.is-started { background: var(--user-bg); color: var(--fg); }
+.run-badge.is-done { background: var(--ok-bg); color: var(--ok); }
+.run-badge.is-stopped { background: var(--warn-bg); color: var(--fg); }
+@keyframes pop { from { transform: scale(.6); opacity: 0; } to { transform: none; opacity: 1; } }
+
+.steps summary { cursor: pointer; color: var(--muted); font-size: 12px; list-style: none; }
+.steps summary::-webkit-details-marker { display: none; }
+.steps summary::before { content: '▸ '; display: inline-block; transition: transform 160ms ease; }
+.steps[open] summary::before { transform: rotate(90deg); }
+
+/* The train of thought: a timeline whose live step is an orb, whose
+   connector fills downward behind the agent, and whose reasoning sits under
+   the step it led to. */
+.tl { display: flex; flex-direction: column; padding: 10px 0 0 2px; }
+.tl-item { position: relative; display: flex; gap: 12px; padding-bottom: 16px; animation: step-in 460ms cubic-bezier(.2,.8,.2,1) both; }
+.tl-item:last-child { padding-bottom: 4px; }
+@keyframes step-in { from { opacity: 0; transform: translateY(6px); filter: blur(5px); } to { opacity: 1; transform: none; filter: none; } }
+
+.tl-line { position: absolute; left: 11px; top: 26px; bottom: -2px; width: 2px; border-radius: 1px; background: var(--line); }
+.tl-item:last-child .tl-line { display: none; }
+.tl-line::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(var(--aura-1), var(--aura-2));
+  transform: scaleY(0); transform-origin: top; transition: transform 800ms cubic-bezier(.6,0,.2,1);
+}
+.tl-item.is-done .tl-line::after, .tl-item.is-steer.is-read .tl-line::after { transform: none; }
+/* A spark runs down the connector into the step in flight. */
+.tl-item:has(+ .tl-item.is-live) .tl-line::before {
+  content: ''; position: absolute; left: -2px; top: 0; width: 6px; height: 16px; border-radius: 3px; z-index: 1; opacity: 0;
+  background: linear-gradient(transparent, #fff, transparent); box-shadow: 0 0 10px 2px var(--aura-3);
+  animation: spark 1.5s cubic-bezier(.5,0,.5,1) infinite;
+}
+@keyframes spark { from { top: -16px; opacity: 0; } 25% { opacity: 1; } to { top: 100%; opacity: 0; } }
+
+.tl-icon {
+  position: relative; z-index: 1; flex: none; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line);
+  background: var(--bg); display: grid; place-items: center; color: var(--muted);
+  transition: background 300ms ease, border-color 300ms ease, color 300ms ease;
+}
+.tl-icon svg { width: 12px; height: 12px; }
+/* The step in flight: an orb of the aura colours, turning and breathing. */
+.tl-item.is-live .tl-icon {
+  border-color: transparent;
+  background: radial-gradient(circle at 34% 30%, rgb(255 255 255 / .85), transparent 42%), conic-gradient(from var(--aura), var(--aura-stops));
+  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--aura-2) 65%, transparent), 0 0 24px 4px color-mix(in srgb, var(--aura-3) 30%, transparent);
+  animation: aura-spin 2.2s linear infinite, orb-breathe 2.2s ease-in-out infinite;
+}
+/* Done: the orb resolves into a check, with a ripple. */
+.tl-item.is-done .tl-icon {
+  border-color: transparent; background: linear-gradient(135deg, var(--aura-1), var(--aura-2)); color: #fff;
+  animation: settle 560ms cubic-bezier(.16,1,.3,1) both;
+}
+.tl-item.is-done .tl-icon::before {
+  content: ''; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--aura-2); pointer-events: none;
+  animation: ripple 760ms ease-out both;
+}
+@keyframes settle { from { transform: scale(.4) rotate(-120deg); } to { transform: none; } }
+@keyframes ripple { from { transform: scale(.9); opacity: .9; } to { transform: scale(2.3); opacity: 0; } }
+.tl-item.is-refused .tl-icon { background: var(--danger); border-color: var(--danger); color: #fff; }
+.tl-item.is-note .tl-icon { border-style: dashed; }
+@keyframes tick { to { transform: rotate(360deg); } }
+
+.tl-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tl-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.tl-title { font-weight: 500; line-height: 1.35; }
+/* The live title carries a light sweeping through it. */
+.tl-item.is-live .tl-title {
+  background: linear-gradient(90deg, var(--fg) 0 34%, var(--aura-2) 44%, var(--aura-3) 50%, var(--fg) 60% 100%) 0 0 / 300% 100%;
+  background-clip: text; -webkit-background-clip: text; color: transparent;
+  animation: shimmer 2.4s linear infinite;
+}
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.tl-item.is-done .tl-title { color: var(--muted); }
+.tl-item.is-refused .tl-title { color: var(--danger); }
+.tl-time { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tl-desc { font-size: 12px; color: var(--muted); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tl-detail { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.tl-detail summary { cursor: pointer; }
+.tl-detail pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
+
+/* Reasoning under its step. While it streams, the newest lines stay in view,
+   the oldest fade out at the top as they scroll away, and each piece arrives
+   out of a blur in the aura colour before cooling to text. */
+.tl-thought { margin-top: 4px; }
+.tl-item.is-thinking .tl-thought > summary { display: none; }
+@property --fade { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.tl-thought.is-live .tl-thought-body {
+  max-height: 10em; mask-image: linear-gradient(transparent, #000 var(--fade));
+  animation: fade-top linear both; animation-timeline: scroll(self); animation-range: 0 3em;
+}
+@keyframes fade-top { to { --fade: 2.6em; } }
+.tl-thought-body .tk { animation: tk-in 700ms cubic-bezier(.2,.8,.2,1) both; }
+@keyframes tk-in {
+  from { opacity: 0; filter: blur(5px); color: var(--aura-2); text-shadow: 0 0 14px var(--aura-2); }
+  45% { opacity: 1; color: var(--aura-1); }
+  to { opacity: 1; filter: none; }
+}
+
+/* A message the user sent mid-task: a dashed ring turns while it waits, and it flares once the agent reads it. */
+.tl-item.is-steer .tl-icon { background: var(--user-bg); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent); }
+.tl-item.is-steer .tl-desc {
+  align-self: flex-start; max-width: 100%; margin-top: 3px; padding: 6px 10px; border-radius: 4px 12px 12px 12px;
+  background: var(--user-bg); color: var(--fg); font-size: 13px; line-height: 1.5;
+}
+.tl-item.is-steer.is-queued .tl-title, .tl-item.is-steer.is-unread .tl-title { color: var(--muted); font-weight: 400; }
+.tl-item.is-steer.is-queued .tl-icon::before {
+  content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px dashed var(--accent); animation: tick 6s linear infinite;
+}
+.tl-item.is-steer.is-read .tl-desc { animation: steer-read 1.2s ease-out both; }
+@keyframes steer-read { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--aura-2) 60%, transparent); } to { box-shadow: 0 0 0 12px transparent; } }
+.tl-item.is-steer.is-unread .tl-desc { opacity: .6; }
+@keyframes blink { 50% { opacity: 0; } }
+
+/* --------------------------------------------------------- composer */
+.composer { border-top: 1px solid var(--line); padding: 8px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+.composer-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.composer-chips:empty { display: none; }
+.bypass-note { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--fg); width: max-content; }
+.sharing { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-family: inherit; max-width: 100%; overflow: hidden; cursor: default; }
+.sharing-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+#sharing-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sharing.is-working { border-color: var(--accent); color: var(--fg); cursor: pointer; }
+.sharing.is-working .sharing-dot { animation: breathe 1.3s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+
+textarea { width: 100%; resize: vertical; min-height: 44px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); font: inherit; transition: border-color 200ms ease, box-shadow 200ms ease; }
+textarea:focus-visible { outline: none; border-color: var(--aura-2); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aura-2) 22%, transparent); }
+.composer-actions { display: flex; align-items: center; gap: 10px; }
+.context-note { flex: 1; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ------------------------------------------------------ aura buttons */
+/* A pill ringed by the turning aura, with a soft glow of it behind that
+   brightens under the pointer. Both are layers behind the label, inside the
+   button's own stacking context, so a hover transform cannot reorder them. */
+.aura {
+  --fill: var(--bg);
+  position: relative; isolation: isolate;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 7px 17px; border: 0; border-radius: 999px; background: none; color: var(--fg);
+  font-family: inherit; font-size: 13px; font-weight: 500; line-height: 1.2; white-space: nowrap; cursor: pointer;
+  transition: transform 220ms cubic-bezier(.2,.8,.2,1);
+}
+.aura::before, .aura::after { content: ''; position: absolute; border-radius: inherit; pointer-events: none; animation: aura-spin 6s linear infinite; }
+.aura::before {
+  inset: -2px; z-index: -2; background: conic-gradient(from var(--aura), var(--aura-stops));
+  filter: blur(9px); opacity: .28; transition: opacity 300ms ease, inset 300ms ease;
+}
+.aura::after {
+  inset: 0; z-index: -1; border: 1.5px solid transparent;
+  background: linear-gradient(var(--fill), var(--fill)) padding-box, conic-gradient(from var(--aura), var(--aura-stops)) border-box;
+}
+.aura:hover, .aura:focus-visible { transform: translateY(-1px); }
+.aura:hover::before, .aura:focus-visible::before { inset: -5px; opacity: .8; }
+.aura:focus-visible { outline: 2px solid color-mix(in srgb, var(--aura-2) 70%, transparent); outline-offset: 4px; }
+.aura:active { transform: scale(.97); }
+.aura.is-primary { --fill: var(--fg); color: var(--bg); }
+.aura.is-danger { --aura-stops: #ff5d6c, #ffa06b, #ff3d8b, #ff5d6c; color: var(--danger); }
+.aura:disabled { opacity: .45; cursor: default; transform: none; }
+.aura:disabled::before { opacity: 0; }
+.aura:disabled::before, .aura:disabled::after { animation: none; }
+
+/* ------------------------------------------------ citations and voice */
+.md .cite {
+  font-family: inherit; font-size: 10px; font-weight: 600; line-height: 14px; font-variant-numeric: tabular-nums; vertical-align: super;
+  min-width: 16px; height: 16px; padding: 0 4px; margin-left: 2px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, var(--bg)); color: var(--accent);
+}
+.md button.cite { cursor: pointer; }
+.md button.cite:hover, .md button.cite:focus-visible { background: color-mix(in srgb, var(--accent) 22%, var(--bg)); outline: none; }
+
+/* ---------------------------------------------------------- history */
+.history { margin: 0 12px 8px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--tool-bg); max-height: 45vh; overflow-y: auto; animation: card-in 200ms ease both; }
+.history-head { margin: 0 4px 6px; font-size: 11px; color: var(--muted); }
+.history-list { display: flex; flex-direction: column; gap: 2px; }
+.history-empty { margin: 4px; font-size: 12px; color: var(--muted); }
+.history-row { display: flex; align-items: center; gap: 4px; border-radius: 8px; }
+.history-row:hover, .history-row:focus-within { background: var(--bg); }
+.history-open { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; border: 0; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; border-radius: 8px; }
+.history-open:focus-visible { outline: 2px solid var(--accent); }
+.history-title { font-size: 13px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-when { font-size: 11px; color: var(--muted); }
+
+/* ------------------------------------------- picker, pins, attachments */
+.input-wrap { position: relative; }
+.picker {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 5; max-height: 260px; overflow-y: auto;
+  padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg);
+  box-shadow: 0 10px 30px color-mix(in srgb, #000 18%, transparent); animation: card-in 160ms ease both;
+}
+.pick { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.pick[aria-selected="true"], .pick:hover { background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+.pick-icon { flex: none; width: 22px; text-align: center; }
+.pick-text { min-width: 0; display: flex; flex-direction: column; }
+.pick-label { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-detail { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.pins { display: contents; }
+.pin { display: inline-flex; align-items: center; gap: 4px; max-width: 200px; font-size: 11px; padding: 2px 4px 2px 8px; border: 1px solid var(--accent); border-radius: 999px; color: var(--fg); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
+.pin-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pin-x, .thumb-x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 4px; border-radius: 999px; }
+.pin-x:hover, .thumb-x:hover { color: var(--fg); background: var(--tool-bg); }
+
+.attachments { display: flex; gap: 8px; flex-wrap: wrap; }
+.thumb { position: relative; width: 56px; height: 56px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb-x { position: absolute; top: 2px; right: 2px; background: color-mix(in srgb, var(--bg) 85%, transparent); }
+
+.model-pick {
+  min-width: 0; max-width: 120px; font: inherit; font-size: 11px; color: var(--muted); padding: 3px 6px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--bg); text-overflow: ellipsis; cursor: pointer;
+}
+.model-pick:hover, .model-pick:focus-visible { border-color: var(--accent); color: var(--fg); outline: none; }
+.effort-pick { max-width: 84px; }
+.composer-actions .icon-button { padding: 4px; }
+#mic[aria-pressed="true"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--bg)); animation: breathe 1.3s ease-in-out infinite; }
+
+/* Every animation lands on its last frame at once: the aura stands still, the
+   shimmer and the blur-in end on plain text, sparks and ripples end unseen. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important; animation-iteration-count: 1 !important; animation-delay: 0s !important;
+    transition-duration: 1ms !important;
+  }
+  .tl-thought.is-live .tl-thought-body { animation: none !important; }
+}

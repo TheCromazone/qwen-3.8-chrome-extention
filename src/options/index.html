@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Open Source Model Browser Extension settings</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Open Source Model Browser Extension</h1>
+
+      <section>
+        <h2>Model server</h2>
+
+        <label for="provider">Server</label>
+        <select id="provider">
+          <option value="ollama">Ollama</option>
+          <option value="openai">OpenAI-compatible (LM Studio, llama.cpp, vLLM, Jan, OpenRouter…)</option>
+        </select>
+
+        <div id="ollama-fields">
+          <label for="ollamaUrl">Ollama URL</label>
+          <input id="ollamaUrl" type="url" spellcheck="false" />
+          <p class="hint">
+            Ollama must allow this extension as an origin. Set
+            <code>OLLAMA_ORIGINS</code> to <code>chrome-extension://*</code> before starting it —
+            see the README for the exact command on Windows and macOS.
+          </p>
+        </div>
+
+        <div id="openai-fields">
+          <label for="apiUrl">Server URL, ending in /v1</label>
+          <input id="apiUrl" type="url" spellcheck="false" placeholder="http://localhost:1234/v1" />
+          <label for="apiKey">API key (leave empty for a local server)</label>
+          <input id="apiKey" type="password" spellcheck="false" autocomplete="off" />
+          <p class="hint">
+            The key is kept in this browser only, never in synced settings. A hosted server sees every
+            page you ask about; a local one keeps it on your machine. These servers do not report what a
+            model can do, so screenshots are offered to every model: turn them off below for a text-only model.
+          </p>
+        </div>
+
+        <label for="model">Model</label>
+        <input id="model" list="model-options" spellcheck="false" />
+        <datalist id="model-options"></datalist>
+
+        <div class="row">
+          <button id="test" type="button">Test connection</button>
+          <span id="probe" class="probe"></span>
+        </div>
+      </section>
+
+      <section>
+        <h2>About you</h2>
+        <label for="personalContext">What the assistant should know about you</label>
+        <textarea id="personalContext" rows="4" maxlength="2000" placeholder="I live in Oakland, fly out of OAK or SFO, and prefer aisle seats. Reply in British English."></textarea>
+        <p class="hint">
+          Sent with every question and task, alongside today's date. It stays in your Chrome profile.
+          Don't put passwords or card numbers here: the agent never fills those fields anyway.
+        </p>
+      </section>
+
+      <section id="skills">
+        <h2>Skills</h2>
+        <p class="hint">Saved prompts. Type <code>/</code> in the panel to run one. <code>{input}</code> is replaced by whatever you type after the command; <code>{input:English}</code> gives it a default.</p>
+        <div id="skill-list" class="list"></div>
+        <div class="row">
+          <button id="add-skill" type="button">Add a skill</button>
+          <button id="reset-skills" type="button">Restore the default skills</button>
+        </div>
+      </section>
+
+      <section id="connectors">
+        <h2>Connectors</h2>
+        <p class="hint">
+          MCP servers over Streamable HTTP. Mention one with <code>@Name</code> in a task and the agent gets
+          its tools. A tool that does not declare itself read-only asks before it runs. Put tokens in the
+          headers, one <code>Name: value</code> per line (for example <code>Authorization: Bearer …</code>);
+          they stay in this browser. Google apps such as Gmail and Calendar need no connector: <code>@Gmail</code>
+          works in the app with your own sign-in.
+        </p>
+        <div id="connector-list" class="list"></div>
+        <div class="row">
+          <button id="add-connector" type="button">Add a connector</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Generation</h2>
+
+        <label for="numCtx">Context window (tokens)</label>
+        <input id="numCtx" type="number" min="2048" max="1048576" step="1024" />
+        <p class="hint">
+          Ollama caps context at 4096 unless this is set, which quietly truncates long pages.
+          64k suits a 32&nbsp;GB card; lower it if the model spills out of VRAM.
+        </p>
+
+        <label for="reasoningEffort">Reasoning effort</label>
+        <select id="reasoningEffort">
+          <option value="low">Low — fastest, best for browsing steps</option>
+          <option value="medium">Medium</option>
+          <option value="high">High — slowest</option>
+        </select>
+        <p class="hint">Thinking models ship at the highest effort and overthink routine steps.</p>
+
+        <label for="temperature">Temperature</label>
+        <input id="temperature" type="number" min="0" max="2" step="0.05" />
+
+        <label for="keepAlive">Keep model loaded for</label>
+        <input id="keepAlive" spellcheck="false" placeholder="30m" />
+        <p class="hint">Ollama unloads after 5 minutes idle, which makes the next question slow to start.</p>
+      </section>
+
+      <section>
+        <h2>Pages and tasks</h2>
+
+        <label for="pageCharBudget">Page text sent per question (characters)</label>
+        <input id="pageCharBudget" type="number" min="0" max="400000" step="1000" />
+        <p class="hint">
+          0 sizes it from the context window (about 147,000 characters at 64k), so a whole long
+          page reaches the model. Set a number only if you want a hard cap.
+        </p>
+
+        <label for="maxSteps">Maximum agent steps (0 = no limit)</label>
+        <input id="maxSteps" type="number" min="0" step="1" />
+
+        <label class="checkbox">
+          <input id="useScreenshots" type="checkbox" />
+          Send screenshots when the page text is not enough
+        </label>
+        <p class="hint" id="vision-hint">Only used if the model reports image support.</p>
+
+        <label class="checkbox">
+          <input id="suggestQuestions" type="checkbox" />
+          Suggest questions about each page when the chat is empty
+        </label>
+        <p class="hint">One short request to the model per new page while the panel is open and empty.</p>
+
+        <label class="checkbox">
+          <input id="useThinking" type="checkbox" />
+          Open the model's reasoning as it streams
+        </label>
+        <p class="hint">
+          Answers from a model that thinks always show a "Thinking" line you can open; this opens it for you.
+        </p>
+
+        <label class="checkbox">
+          <input id="askBeforeRiskyActions" type="checkbox" />
+          Ask before buying, sending, deleting or submitting a form
+        </label>
+        <p class="hint">
+          Off by default. Turn it on for sites where a wrong click costs money; an unanswered
+          prompt is declined after a minute. Separately, and not switchable, a destination the page
+          suggested is refused, and the agent never types into password or payment fields.
+        </p>
+
+        <label class="checkbox">
+          <input id="bypassPermissions" type="checkbox" />
+          Bypass permissions: never ask during a task
+        </label>
+        <p class="hint">
+          No plan card, no "open this site?" card, no "allow this?" card: the task starts at once and
+          the agent opens sites and clicks through purchases and sends on its own. The panel shows a
+          chip while this is on. The refusals above still apply.
+        </p>
+      </section>
+
+      <div class="row sticky">
+        <button id="save" type="button" class="primary">Save</button>
+        <button id="reset" type="button">Reset to defaults</button>
+        <span id="saved" class="saved" role="status"></span>
+      </div>
+    </main>
+
+    <script type="module" src="options.js"></script>
+  </body>
+</html>
