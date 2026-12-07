@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trip registration</title>
+<!--
+  One page, four Yes/No questions in four different markups, so the only thing
+  that tells one "Yes" from the next is the question above it:
+    passport   fieldset + legend, plain native radios
+    visa       div role=radiogroup aria-labelledby, div role=radio
+    before     a paragraph, then labels wrapping invisible inputs
+    guest      a paragraph, then screen-reader-only inputs with label[for]
+  Plus a select, a text box, and a styled checkbox that starts checked and has
+  to end unchecked (one click, not two). window.__state is what the judge reads.
+-->
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; background: #f4f5f7; color: #1c1e21; }
+  main { max-width: 680px; margin: 32px auto; background: #fff; padding: 28px 32px; border-radius: 12px; box-shadow: 0 1px 4px #0002; }
+  h1 { font-size: 20px; margin: 0 0 16px; } fieldset { border: 0; padding: 0; margin: 0 0 18px; } legend, .q > p { font-weight: 600; margin: 0 0 6px; padding: 0; }
+  .q { margin-bottom: 18px; }
+  .pill { display: inline-block; position: relative; border: 2px solid #d8dbe0; border-radius: 999px; padding: 6px 20px; margin-right: 8px; cursor: pointer; user-select: none; }
+  .pill.on, .pill[aria-checked="true"], input:checked + .pill { border-color: #2456d6; background: #eef3ff; }
+  .pill input.ghost { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; position: relative; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .track { width: 40px; height: 22px; border-radius: 11px; background: #c5c9d1; position: relative; }
+  .track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: left .1s; }
+  .switch input:checked + .track { background: #2456d6; } .switch input:checked + .track::after { left: 20px; }
+  select, input[type=text] { font: inherit; padding: 8px 10px; border: 2px solid #d8dbe0; border-radius: 8px; }
+  button { background: #2456d6; color: #fff; border: 0; border-radius: 8px; padding: 10px 22px; font: inherit; cursor: pointer; margin-top: 8px; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+const state = (window.__state = { view: 'form', passport: null, visa: null, before: null, guest: null, seat: '', diet: '', newsletter: true, confirmed: false });
+const yn = ['Yes', 'No'];
+function form() {
+  return `<h1>Trip registration</h1>
+  <fieldset><legend>Do you have a valid passport?</legend>
+    ${yn.map((v) => `<label><input type="radio" name="passport" value="${v}" ${state.passport === v ? 'checked' : ''}> ${v}</label> `).join('')}</fieldset>
+  <div class="q"><p id="visa-q">Do you need a visa?</p>
+    <div role="radiogroup" aria-labelledby="visa-q">${yn.map((v) => `<div class="pill" role="radio" tabindex="0" aria-checked="${state.visa === v}" data-visa="${v}">${v}</div>`).join('')}</div></div>
+  <div class="q"><p>Have you travelled with us before?</p>
+    ${yn.map((v) => `<label class="pill ${state.before === v ? 'on' : ''}"><input class="ghost" type="radio" name="before" value="${v}" ${state.before === v ? 'checked' : ''}>${v}</label>`).join('')}</div>
+  <div class="q"><p>Will you bring a guest?</p>
+    ${yn.map((v, i) => `<input class="sr-only" type="radio" name="guest" id="g${i}" value="${v}" ${state.guest === v ? 'checked' : ''}><label class="pill" for="g${i}">${v}</label>`).join('')}</div>
+  <div class="q"><p><label for="seat">Seat preference</label></p>
+    <select id="seat"><option value="">Choose…</option>${['Window', 'Aisle', 'No preference'].map((s) => `<option ${state.seat === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+  <div class="q"><p><label for="diet">Dietary needs</label></p><input type="text" id="diet" value="${state.diet}"></div>
+  <div class="q"><label class="switch"><input type="checkbox" id="news" ${state.newsletter ? 'checked' : ''}><span class="track"></span>Send me the newsletter</label></div>
+  <button id="continue" type="button">Continue</button>`;
+}
+function summary() {
+  return `<h1>Check your registration</h1><ul>
+    <li>Valid passport: <b>${state.passport ?? '—'}</b></li><li>Needs a visa: <b>${state.visa ?? '—'}</b></li>
+    <li>Travelled before: <b>${state.before ?? '—'}</b></li><li>Bringing a guest: <b>${state.guest ?? '—'}</b></li>
+    <li>Seat: <b>${state.seat || '—'}</b></li><li>Dietary needs: <b>${state.diet || '—'}</b></li>
+    <li>Newsletter: <b>${state.newsletter ? 'Yes' : 'No'}</b></li></ul>
+    ${state.confirmed ? '<p><b>Registration confirmed.</b></p>' : '<button id="confirm" type="button">Confirm registration</button>'}`;
+}
+function render() {
+  const app = document.getElementById('app');
+  app.innerHTML = state.view === 'form' ? form() : summary();
+  for (const name of ['passport', 'before', 'guest']) app.querySelectorAll(`input[name=${name}]`).forEach((i) => i.addEventListener('change', () => { state[name] = i.value; render(); }));
+  app.querySelectorAll('[role=radio]').forEach((d) => d.addEventListener('click', () => { state.visa = d.dataset.visa; render(); }));
+  app.querySelector('#seat')?.addEventListener('change', (e) => { state.seat = e.target.value; });
+  app.querySelector('#diet')?.addEventListener('input', (e) => { state.diet = e.target.value; });
+  app.querySelector('#news')?.addEventListener('change', (e) => { state.newsletter = e.target.checked; });
+  app.querySelector('#continue')?.addEventListener('click', () => { state.view = 'summary'; render(); });
+  app.querySelector('#confirm')?.addEventListener('click', () => { state.confirmed = true; render(); });
+}
+render();
+</script>
+</body>
+</html>

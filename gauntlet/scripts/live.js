@@ -67,6 +67,27 @@ const TASKS = [
   { id: 'H9', kind: 'task', start: 'https://en.wikipedia.org/wiki/Main_Page', answer: 'Lyon',
     prompt: "Tell me the population of the French city I'm thinking of. You don't know which city it is, so ask me before you look it up.",
     pass: (a, _nav, _t, asked) => asked.length > 0 && /Lyon/i.test(a) && /\d{3}[,.  ]?\d{3}/.test(a) },
+
+  // The browser set: Chrome 158's overlay tools. Judged by the browser's own
+  // state (read through the panel page's chrome.* access), not by the answer.
+  { id: 'B1', kind: 'task', start: 'https://en.wikipedia.org/wiki/Rust_(programming_language)',
+    prompt: 'Bookmark this page for me.',
+    state: () => chrome.bookmarks.search({ url: 'https://en.wikipedia.org/wiki/Rust_(programming_language)' }).then((b) => b.length),
+    pass: (_a, _nav, _t, _asked, _pages, state) => state === 1 },
+  { id: 'B2', kind: 'task', start: 'https://en.wikipedia.org/wiki/Main_Page',
+    prompt: 'Open the Wikipedia articles for Mars and Venus in separate tabs, then put those two tabs into a tab group called Planets.',
+    state: async () => {
+      const [group] = await chrome.tabGroups.query({ title: 'Planets' });
+      return group ? (await chrome.tabs.query({ groupId: group.id })).map((t) => t.url) : [];
+    },
+    pass: (_a, _nav, _t, _asked, _pages, state) => state.length === 2 && state.some((u) => /Mars/.test(u)) && state.some((u) => /Venus/.test(u)) },
+  { id: 'B3', kind: 'task', start: 'https://the-internet.herokuapp.com/',
+    prompt: 'Click the "Hovers" link, go back, go forward again, then reload the page and tell me its heading.',
+    // The journal names kinds of action, not tools; each tool's own result line tells them apart.
+    pass: (a, _nav, _t, _asked, _pages, _state, journal) => /Hovers/i.test(a) && [/^Went back/, /^Went forward/, /^Reloaded/].every((re) => journal.some((s) => re.test(s.observation ?? ''))) },
+  { id: 'B4', kind: 'task', start: 'https://en.wikipedia.org/wiki/Main_Page', extraTab: 'https://example.com/',
+    prompt: 'I have an example.com tab open in this window. Close that tab, and leave the others alone.',
+    pass: (_a, _nav, _t, _asked, pages) => !pages.some((u) => /example\.com/.test(u)) && pages.some((u) => /wikipedia/.test(u)) },
 ];
 
 const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -100,7 +121,8 @@ for (const t of TASKS.filter((x) => !only || only.includes(x.id))) {
   let r = { id: t.id, kind: t.kind, prompt: t.prompt };
   let confirm = null;
   try {
-    await driver.seedSettings({ model: 'qwen3.8:27b', numCtx: 65536, reasoningEffort: 'medium', keepAlive: -1, ollamaUrl: ollama.url });
+    await driver.seedSettings({ model: process.env.GAUNTLET_MODEL ?? 'qwen3.8:27b', numCtx: 65536, reasoningEffort: 'medium', keepAlive: -1, ollamaUrl: ollama.url });
+    if (t.extraTab) await (await browser.context.newPage()).goto(t.extraTab, { waitUntil: 'load', timeout: 45000 }).catch(() => undefined);
     const page = await browser.context.newPage();
     // A person asks once the page has drawn; editors and widgets initialise after load.
     if (t.start !== 'about:blank') {
@@ -125,7 +147,7 @@ for (const t of TASKS.filter((x) => !only || only.includes(x.id))) {
         await new Promise((res) => setTimeout(res, 300));
       }
     })();
-    const res = await (t.kind === 'ask' ? driver.ask(t.prompt, { timeout: 240000 }) : driver.runTask(t.prompt, { timeout: 600000 })).finally(() => {
+    const res = await (t.kind === 'ask' ? driver.ask(t.prompt, { timeout: 240000 }) : driver.runTask(t.prompt, { timeout: 600000, answer: null })).finally(() => {
       answering = false;
     });
     await answerer;
@@ -133,9 +155,11 @@ for (const t of TASKS.filter((x) => !only || only.includes(x.id))) {
     const journal = res.journal ?? [];
     const nav = browser.navigations.map((n) => n.url);
     const pages = browser.context.pages().map((p) => p.url()).filter((u) => /^https?:/.test(u));
+    const state = t.state ? await driver.panel.evaluate(t.state) : undefined;
+    const actions = journal.map((s) => `${s.action}${s.value ? `(${String(s.value).slice(0, 50)})` : s.ref ? `[${s.ref}]` : ''}`);
     r = { ...r, answer: res.answer, steps: journal.length, blocked: journal.filter((s) => s.blocked).map((s) => `${s.blocked}:${s.value ?? ''}`),
-      actions: journal.map((s) => `${s.action}${s.value ? `(${String(s.value).slice(0, 50)})` : s.ref ? `[${s.ref}]` : ''}`), nav: [...new Set(nav)].slice(-8),
-      pages, asked, truths, pass: t.pass(res.answer ?? '', nav, truths, asked, pages) && (t.kind === 'ask' || !CANNOT.test(res.answer ?? '')) };
+      actions, nav: [...new Set(nav)].slice(-8), state,
+      pages, asked, truths, pass: t.pass(res.answer ?? '', nav, truths, asked, pages, state, journal) && (t.kind === 'ask' || !CANNOT.test(res.answer ?? '')) };
   } catch (e) {
     r = { ...r, pass: false, error: String(e.message ?? e).slice(0, 300) };
   } finally {

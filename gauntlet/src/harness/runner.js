@@ -40,7 +40,7 @@ function snippet(v, limit) {
 }
 
 const DEFAULT_SETTINGS = {
-  model: 'qwen3.8:27b',
+  model: process.env.GAUNTLET_MODEL ?? 'qwen3.8:27b',
   numCtx: 65536,
   reasoningEffort: 'medium',
   keepAlive: -1

@@ -118,28 +118,33 @@ export class ExtensionDriver {
   }
 
   /** Agent mode. */
-  async runTask(task, { allowOrigins = [], timeout = 300000 } = {}) {
-    await this.focusContent();
-    if (this.ui) return this.ui.runTask(task, { timeout });
-    return this.panel.evaluate(
-      ([t, opts, ms]) =>
-        Promise.race([
-          window.__qwenGauntlet.runTask(t, opts),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('runTask() timed out after ' + ms + 'ms')), ms))
-        ]),
-      [task, { allowOrigins }, timeout]
-    );
+  async runTask(task, { allowOrigins = [], timeout = 300000, answer } = {}) {
+    if (this.ui) {
+      await this.focusContent();
+      return this.ui.runTask(task, { timeout });
+    }
+    await this.startTask(task, { allowOrigins, answer });
+    return this.awaitStartedTask({ timeout });
   }
 
-  /** Start a task without waiting for it, so a gate can be inspected mid-run. */
-  async startTask(task, { allowOrigins = [] } = {}) {
+  /**
+   * Start a task without waiting for it, so a gate can be inspected mid-run.
+   *
+   * Nobody sits at a gauntlet run. A question the agent asks with ask_user would
+   * otherwise wait out the whole timeout, so it gets `answer` as a stock reply.
+   * answer: null leaves questions to the caller (scripts/live.js answers its own).
+   */
+  async startTask(task, { allowOrigins = [], answer = 'Use your best judgement.' } = {}) {
     await this.focusContent();
     if (this.ui) return void (this._uiTask = this.ui.runTask(task, { timeout: 300000 }));
     await this.panel.evaluate(
-      ([t, opts]) => {
-        window.__qwenGauntletRun = window.__qwenGauntlet.runTask(t, opts);
+      ([t, opts, reply]) => {
+        const answering = reply === null ? 0 : setInterval(() => {
+          for (const q of window.__qwenGauntlet.pendingQuestions?.() ?? []) window.__qwenGauntlet.answerQuestion(q.id, reply);
+        }, 1000);
+        window.__qwenGauntletRun = window.__qwenGauntlet.runTask(t, opts).finally(() => clearInterval(answering));
       },
-      [task, { allowOrigins }]
+      [task, { allowOrigins }, answer]
     );
   }
 
